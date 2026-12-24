@@ -8,9 +8,10 @@ Every emitted module exports:
   - (func (export "run") (param $iters i32) (result i64))
 
 All Wasm 1.0 MVP workloads emit zero post-MVP instructions (0xFC, 0xFD, 0xFE,
-0xC0-0xC4, multi-value, reference-types). The sole Wasm 2.0 workload
-(`wasm2_bulk_ops`) intentionally emits bulk-memory (memory.copy, memory.fill,
-memory.init, data.drop) and saturating float-to-int (trunc_sat) 0xFC opcodes.
+0xC0-0xC4, multi-value, reference-types). The Wasm 2.0/3.0 workloads
+(`wasm2_bulk_ops` and `wasm2_signext_select`) intentionally emit bulk-memory /
+trunc_sat 0xFC opcodes, sign-extension 0xC0/0xC1/0xC4 opcodes, typed-select
+0x1C opcodes, and extended-const global/data offsets.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from ref_algos import (
     WASM2_F64_HEX_VALUES,
     WASM2_SEED_BYTES,
     WASM2_SEED_LEN,
+    WASM2_SIGNEXT_DATA,
     _fe25519_from_int,
     json_byte_class,
     lz4_make_input,
@@ -1878,6 +1880,117 @@ def gen_wasm2_bulk_ops_wat() -> str:
 """
 
 
+# ---------------------------------------------------------------------------
+# 11. wasm2_signext_select (sign-ext + typed-select 0x1c + extended-const)
+# ---------------------------------------------------------------------------
+
+
+def gen_wasm2_signext_select_wat() -> str:
+    return f""";; WebAssembly 2.0/3.0 sign-extension + typed-select + extended-const workload
+;; Clean-room workload exercising i32.extend8_s, i32.extend16_s, i64.extend32_s,
+;; typed select (0x1c) across i32/i64/f32/f64, and extended-const global/data offsets.
+(module
+  (memory (export "memory") 1)
+  (global $g_seed_i32 i32
+    (i32.add (i32.mul (i32.const 2147418113) (i32.const 3))
+             (i32.sub (i32.const 0) (i32.const 19))))
+  (global $g_seed_i64 i64
+    (i64.mul (i64.add (i64.const 4294967297) (i64.const 42))
+             {_i64c(0x9E3779B1)}))
+  (global $g_data_off i32
+    (i32.add (i32.const 256) (i32.mul (i32.const 16) (i32.const 4))))
+  (data (i32.add (i32.const 256) (i32.mul (i32.const 16) (i32.const 4)))
+    "{_wat_escape_bytes(WASM2_SIGNEXT_DATA)}")
+
+  (func (export "run") (param $iters i32) (result i64)
+    (local $it i32) (local $idx i32) (local $raw i32) (local $e8 i32) (local $e16 i32)
+    (local $sel_i32 i32) (local $e32_64 i64) (local $alt_i64 i64) (local $sel_i64 i64)
+    (local $f32_a f32) (local $f32_b f32) (local $sel_f32_bits i32)
+    (local $f64_a f64) (local $f64_b f64) (local $sel_f64_bits i64)
+    (local $acc i64) (local $it_mask i32) (local $it_31 i32)
+
+    (local.set $acc
+      (i64.xor
+        (i64.xor {_i64c(FNV1A_OFFSET)} (global.get $g_seed_i64))
+        (i64.extend_i32_u (global.get $g_seed_i32))))
+
+    (if (i32.gt_s (local.get $iters) (i32.const 0))
+      (then
+        (local.set $it (i32.const 0))
+        (loop $iter
+          (local.set $it_mask (i32.mul (local.get $it) (i32.const 16843009)))
+          (local.set $it_31 (i32.mul (local.get $it) (i32.const 31)))
+          (local.set $idx (i32.const 0))
+          (loop $lane
+            (local.set $raw
+              (i32.xor
+                (i32.load (i32.add (global.get $g_data_off) (i32.shl (local.get $idx) (i32.const 2))))
+                (local.get $it_mask)))
+            (local.set $e8 (i32.extend8_s (i32.xor (local.get $raw) (local.get $idx))))
+            (local.set $e16 (i32.extend16_s (i32.xor (i32.shr_u (local.get $raw) (i32.const 8)) (local.get $it_31))))
+            (local.set $sel_i32
+              (select (result i32)
+                (local.get $e8)
+                (local.get $e16)
+                (i32.and (i32.add (local.get $e8) (local.get $idx)) (i32.const 1))))
+            (local.set $e32_64
+              (i64.extend32_s
+                (i64.extend_i32_u (i32.xor (local.get $sel_i32) (global.get $g_seed_i32)))))
+            (local.set $alt_i64
+              (i64.xor
+                (i64.rotl (local.get $e32_64) (i64.const 13))
+                (global.get $g_seed_i64)))
+            (local.set $sel_i64
+              (select (result i64)
+                (local.get $e32_64)
+                (local.get $alt_i64)
+                (i32.eqz (i32.and (i32.add (local.get $idx) (local.get $it)) (i32.const 2)))))
+            (local.set $f32_a
+              (f32.reinterpret_i32
+                (select (result i32)
+                  (i32.xor (local.get $sel_i32) {_i32c(0x80000000)})
+                  (i32.or {_i32c(0x7FC00000)} (i32.and (local.get $idx) (i32.const 255)))
+                  (i32.and (local.get $idx) (i32.const 1)))))
+            (local.set $f32_b
+              (f32.reinterpret_i32 (i32.xor (local.get $e16) {_i32c(0x3F800000)})))
+            (local.set $sel_f32_bits
+              (i32.reinterpret_f32
+                (select (result f32)
+                  (local.get $f32_a)
+                  (local.get $f32_b)
+                  (i32.and (local.get $e8) (i32.const 128)))))
+            (local.set $f64_a
+              (f64.reinterpret_i64
+                (i64.xor (local.get $sel_i64) {_i64c(0x8000000000000000)})))
+            (local.set $f64_b
+              (f64.reinterpret_i64
+                (i64.or
+                  {_i64c(0xFFF8000000000000)}
+                  (i64.extend_i32_u
+                    (i32.add
+                      (i32.mul (local.get $idx) (i32.const 257))
+                      (i32.and (local.get $it) (i32.const 255)))))))
+            (local.set $sel_f64_bits
+              (i64.reinterpret_f64
+                (select (result f64)
+                  (local.get $f64_a)
+                  (local.get $f64_b)
+                  (i32.and (local.get $sel_f32_bits) (i32.const 1)))))
+            (local.set $acc
+              (i64.mul
+                (i64.xor
+                  (i64.xor (i64.xor (local.get $acc) (local.get $sel_i64)) (local.get $sel_f64_bits))
+                  (i64.extend_i32_u (local.get $sel_f32_bits)))
+                {_i64c(FNV1A_PRIME)}))
+            (local.set $idx (i32.add (local.get $idx) (i32.const 1)))
+            (br_if $lane (i32.lt_u (local.get $idx) (i32.const 16))))
+          (local.set $it (i32.add (local.get $it) (i32.const 1)))
+          (br_if $iter (i32.lt_s (local.get $it) (local.get $iters))))))
+    (local.get $acc))
+)
+"""
+
+
 WORKLOAD_GENERATORS: Dict[str, Callable[[], str]] = {
     "sha256": gen_sha256_wat,
     "keccak256": gen_keccak256_wat,
@@ -1889,4 +2002,5 @@ WORKLOAD_GENERATORS: Dict[str, Callable[[], str]] = {
     "chacha20_stream": gen_chacha20_stream_wat,
     "fe25519_arith": gen_fe25519_arith_wat,
     "wasm2_bulk_ops": gen_wasm2_bulk_ops_wat,
+    "wasm2_signext_select": gen_wasm2_signext_select_wat,
 }

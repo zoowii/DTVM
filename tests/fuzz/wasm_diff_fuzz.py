@@ -142,10 +142,19 @@ class WasmModuleBuilder:
         self.elem_segments: List[Tuple[int, int, List[int]]] = []  # (flag, offset, func_idxs)
         self.has_data_count = False
         self.data_segments: List[Tuple[bool, int, bytes]] = []  # (is_passive, offset, payload)
+        # Optional Wasm 3.0 extended-const raw init expr overrides (empty in MVP).
+        self.global_init_exprs: Dict[int, bytes] = {}
+        self.data_offset_exprs: Dict[int, bytes] = {}
 
     def add_global_i64(self, init_val: int = 0, mutable: bool = True) -> int:
         idx = len(self.globals)
         self.globals.append((I64, mutable, init_val))
+        return idx
+
+    def add_global_expr(self, valtype: int, mutable: bool, init_expr: bytes) -> int:
+        idx = len(self.globals)
+        self.globals.append((valtype, mutable, 0))
+        self.global_init_exprs[idx] = init_expr
         return idx
 
     def add_func(
@@ -198,10 +207,12 @@ class WasmModuleBuilder:
         # 6. Global section
         if self.globals:
             gsec = bytearray(_u32_leb(len(self.globals)))
-            for vt, mut, init_val in self.globals:
+            for gidx, (vt, mut, init_val) in enumerate(self.globals):
                 gsec.append(vt)
                 gsec.append(0x01 if mut else 0x00)
-                if vt == I64:
+                if gidx in self.global_init_exprs:
+                    gsec.extend(self.global_init_exprs[gidx])
+                elif vt == I64:
                     gsec.append(0x42)
                     gsec.extend(_s64_leb(init_val))
                 else:
@@ -257,13 +268,16 @@ class WasmModuleBuilder:
         # 11. Data section (optional: flag 0 active, flag 1 passive)
         if self.data_segments:
             dsec = bytearray(_u32_leb(len(self.data_segments)))
-            for is_passive, offset, payload in self.data_segments:
+            for didx, (is_passive, offset, payload) in enumerate(self.data_segments):
                 if is_passive:
                     dsec.extend(_u32_leb(1))
                 else:
                     dsec.extend(_u32_leb(0))
-                    dsec.append(0x41)
-                    dsec.extend(_s32_leb(offset))
+                    if didx in self.data_offset_exprs:
+                        dsec.extend(self.data_offset_exprs[didx])
+                    else:
+                        dsec.append(0x41)
+                        dsec.extend(_s32_leb(offset))
                     dsec.append(0x0B)
                 dsec.extend(_u32_leb(len(payload)))
                 dsec.extend(payload)
@@ -960,26 +974,60 @@ def results_match(a: Dict[str, Any], b: Dict[str, Any], allow_trap: bool = False
     return tokens_equal(a["token"], b["token"])
 
 
+def _typed_select(b: bytearray, valtype: int) -> None:
+    b.extend([0x1C, 0x01, valtype])
+
+
+def _ext_const_i32(a: int, b: int, op: int) -> bytes:
+    expr = bytearray()
+    _i32_const(expr, a)
+    _i32_const(expr, b)
+    expr.append(op)
+    return bytes(expr)
+
+
+def _ext_const_i64(a: int, b: int, op: int) -> bytes:
+    expr = bytearray()
+    _i64_const(expr, a)
+    _i64_const(expr, b)
+    expr.append(op)
+    return bytes(expr)
+
+
 def generate_wasm2_module(
     seed: int,
     enable_trunc_sat: bool = True,
     enable_mem_bulk: bool = True,
     enable_data_init: bool = True,
     enable_table_bulk: bool = True,
+    enable_typed_select: bool = True,
+    enable_extended_const: bool = True,
 ) -> Tuple[bytes, List[Tuple[str, List[str]]]]:
-    """Deterministically generate a valid WebAssembly 2.0 core proposal module.
+    """Deterministically generate a valid WebAssembly 2.0/3.0 proposal module.
 
     Follows Optimuzz / stack-driven generation (Perényi & Midtgaard, APLAS 2020)
-    and targets the WebAssembly 2.0 nontrapping-float-to-int and bulk-memory
-    specifications (0xFC 0x00..0x0E, DataCount, passive/declarative segments),
-    producing non-trapping differential executions across DTVM engines and
-    Wasmtime (plus guarded OOB/wraparound branches for compiler lowering).
+    and targets the WebAssembly 2.0 nontrapping-float-to-int, bulk-memory,
+    typed-select (0x1c), and Wasm 3.0 extended-const specifications, producing
+    non-trapping differential executions across DTVM engines and Wasmtime.
     """
     rng = random.Random(seed)
     mb = WasmModuleBuilder()
     mb.init_pages = 1
     mb.max_pages = 2
-    g_acc = mb.add_global_i64(0x243F6A8885A308D3, True)
+    g_i32_ext: Optional[int] = None
+    if enable_extended_const:
+        # Wrapping i64 extended-const initializer for g_acc
+        op64 = rng.choice([0x7C, 0x7D, 0x7E])  # i64.{add,sub,mul}
+        c64_a = rng.choice([0x243F6A8885A308D3, 0x7FFFFFFFFFFFFFFF, -1, 0x100000001])
+        c64_b = rng.randint(1, 0x7FFF) | ((seed & 0xFFFF) << 16)
+        g_acc = mb.add_global_expr(I64, True, _ext_const_i64(c64_a, c64_b, op64))
+        # Wrapping i32 extended-const immutable global
+        op32 = rng.choice([0x6A, 0x6B, 0x6C])  # i32.{add,sub,mul}
+        c32_a = rng.choice([0x7FFFFFFF, -0x80000000, 0x12345678, seed])
+        c32_b = rng.choice([1, 3, -7, 0x55AA55])
+        g_i32_ext = mb.add_global_expr(I32, False, _ext_const_i32(c32_a, c32_b, op32))
+    else:
+        g_acc = mb.add_global_i64(0x243F6A8885A308D3, True)
 
     # Func 0..2: table target callbacks with uniform (i32) -> i32 signature.
     fn_addrs: List[int] = []
@@ -1007,9 +1055,12 @@ def generate_wasm2_module(
 
     if enable_data_init:
         mb.has_data_count = True
-        # Data 0: active at offset 0 (auto-dropped at instantiation)
+        # Data 0: active at offset 0 (or extended-const expression summing to 0..15)
         active_payload = bytes((seed + i * 17) & 0xFF for i in range(8))
         mb.data_segments.append((False, 0, active_payload))
+        if enable_extended_const:
+            d_off_base = rng.randint(0, 7)
+            mb.data_offset_exprs[0] = _ext_const_i32(d_off_base + 4, 4, 0x6B)  # (base+4)-4
         # Data 1: passive 24-byte segment
         passive_payload = bytes((seed * 7 + i * 29 + 3) & 0xFF for i in range(24))
         mb.data_segments.append((True, 0, passive_payload))
@@ -1019,6 +1070,13 @@ def generate_wasm2_module(
     b = bytearray()
     _i64_const(b, seed & 0xFFFFFFFF)
     _lset(b, 5)
+    if g_i32_ext is not None:
+        b.append(0x23)  # global.get g_i32_ext
+        b.extend(_u32_leb(g_i32_ext))
+        b.append(0xAD)  # i64.extend_i32_u
+        _lget(b, 5)
+        b.append(0x85)  # i64.xor
+        _lset(b, 5)
 
     # 1. All 8 non-trapping trunc_sat opcodes on edge IEEE-754 patterns + inputs
     if enable_trunc_sat:
@@ -1274,6 +1332,66 @@ def generate_wasm2_module(
     _lset(b, 6)
     b.extend([0x0C, 0x00, 0x0B, 0x0B])
 
+    # 5. typed-select (0x1c) across all 4 value types (i32, i64, f32, f64) + inside a loop
+    if enable_typed_select:
+        # i32 typed-select
+        _lget(b, 0)
+        _lget(b, 1)
+        _lget(b, 2)
+        _i32_const(b, 1)
+        b.append(0x71)
+        _typed_select(b, I32)
+        b.append(0xAD)
+        _lget(b, 5)
+        b.append(0x85)
+        _lset(b, 5)
+
+        # i64 typed-select
+        _lget(b, 5)
+        _i64_const(b, rng.choice([0x0123456789ABCDEF, -0x123456789ABCDEF]))
+        _lget(b, 3)
+        _i32_const(b, 1)
+        b.append(0x71)
+        _typed_select(b, I64)
+        _lset(b, 5)
+
+        # f32 typed-select (bit-preserving via reinterpret, including -0.0 / NaN payload)
+        _f32_bits(b, rng.choice([0x80000000, 0x7FC01234, 0x3F800000]))
+        _f32_bits(b, rng.choice([0x00000000, 0xFFC05678, 0xBF800000]))
+        _lget(b, 0)
+        _i32_const(b, 2)
+        b.append(0x71)
+        _typed_select(b, F32)
+        b.append(0xBC)  # i32.reinterpret_f32
+        b.append(0xAD)
+        _lget(b, 5)
+        b.append(0x7C)
+        _lset(b, 5)
+
+        # f64 typed-select inside a loop
+        _i32_const(b, 0)
+        _lset(b, 6)
+        b.extend([0x02, VOID, 0x03, VOID])
+        _lget(b, 6)
+        _i32_const(b, 8)
+        b.append(0x4F)
+        b.extend([0x0D, 0x01])
+        _f64_bits(b, rng.choice([0x8000000000000000, 0x7FF8000000001234]))
+        _f64_bits(b, rng.choice([0x0000000000000000, 0xFFF8000000005678]))
+        _lget(b, 6)
+        _i32_const(b, 1)
+        b.append(0x71)
+        _typed_select(b, F64)
+        b.append(0xBD)  # i64.reinterpret_f64
+        _lget(b, 5)
+        b.append(0x85)
+        _lset(b, 5)
+        _lget(b, 6)
+        _i32_const(b, 1)
+        b.append(0x6A)
+        _lset(b, 6)
+        b.extend([0x0C, 0x00, 0x0B, 0x0B])
+
     # Fold grown page edge if present
     b.extend([0x3F, 0x00])
     _i32_const(b, 1)
@@ -1320,17 +1438,22 @@ def minimize_mismatch(
     """Shrink failing generated module by disabling optimization/proposal families."""
     if wasm2:
         w2_configs = [
-            (False, False, False, False),
-            (True, False, False, False),
-            (False, True, False, False),
-            (False, False, True, False),
-            (False, False, False, True),
-            (True, True, True, True),
+            (False, False, False, False, False, False),
+            (True, False, False, False, False, False),
+            (False, True, False, False, False, False),
+            (False, False, True, False, False, False),
+            (False, False, False, True, False, False),
+            (False, False, False, False, True, False),
+            (False, False, False, False, False, True),
+            (True, True, True, True, True, True),
         ]
-        for tsat, mblk, dini, tblk in w2_configs:
-            wasm_bytes, calls = generate_wasm2_module(seed, tsat, mblk, dini, tblk)
+        for tsat, mblk, dini, tblk, tsel, ecst in w2_configs:
+            wasm_bytes, calls = generate_wasm2_module(
+                seed, tsat, mblk, dini, tblk, tsel, ecst
+            )
             wasm_path = tmp_dir / (
-                f"min_w2_seed_{seed}_{int(tsat)}{int(mblk)}{int(dini)}{int(tblk)}.wasm"
+                f"min_w2_seed_{seed}_{int(tsat)}{int(mblk)}{int(dini)}"
+                f"{int(tblk)}{int(tsel)}{int(ecst)}.wasm"
             )
             wasm_path.write_bytes(wasm_bytes)
             for fn, args in calls:
@@ -1347,7 +1470,7 @@ def minimize_mismatch(
                     wat_path = wasm_path.with_suffix(".wat")
                     if shutil.which("wasm2wat"):
                         subprocess.run(
-                            ["wasm2wat", str(wasm_path), "-o", str(wat_path)],
+                            ["wasm2wat", "--enable-extended-const", str(wasm_path), "-o", str(wat_path)],
                             capture_output=True,
                         )
                     return {
@@ -1360,6 +1483,8 @@ def minimize_mismatch(
                             "mem_bulk": mblk,
                             "data_init": dini,
                             "table_bulk": tblk,
+                            "typed_select": tsel,
+                            "extended_const": ecst,
                         },
                         "function": fn,
                         "args": list(args),
@@ -1628,6 +1753,7 @@ class WasmDiffFuzzTests(unittest.TestCase):
         self.assertEqual(c1, c2)
         self.assertEqual(w1[:8], b"\x00asm\x01\x00\x00\x00")
         self.assertIn(b"\xfc", w1)
+        self.assertIn(b"\x1c\x01", w1)
         self.assertNotEqual(w1, generate_wasm2_module(43)[0])
         if not shutil.which("wasm-validate"):
             self.skipTest("wasm-validate not installed")
@@ -1636,7 +1762,11 @@ class WasmDiffFuzzTests(unittest.TestCase):
                 w, _ = generate_wasm2_module(seed)
                 p = Path(td) / f"wasm2_{seed}.wasm"
                 p.write_bytes(w)
-                proc = subprocess.run(["wasm-validate", str(p)], capture_output=True, text=True)
+                proc = subprocess.run(
+                    ["wasm-validate", "--enable-extended-const", str(p)],
+                    capture_output=True,
+                    text=True,
+                )
                 self.assertEqual(proc.returncode, 0, f"wasm2 seed={seed}: {proc.stderr}")
 
     def test_wasm2_pattern_slices_pass_wasm_validate(self) -> None:
@@ -1644,17 +1774,23 @@ class WasmDiffFuzzTests(unittest.TestCase):
             self.skipTest("wasm-validate not installed")
         with tempfile.TemporaryDirectory() as td:
             for flags in (
-                (False, False, False, False),
-                (True, False, False, False),
-                (False, True, False, False),
-                (False, False, True, False),
-                (False, False, False, True),
-                (True, True, True, True),
+                (False, False, False, False, False, False),
+                (True, False, False, False, False, False),
+                (False, True, False, False, False, False),
+                (False, False, True, False, False, False),
+                (False, False, False, True, False, False),
+                (False, False, False, False, True, False),
+                (False, False, False, False, False, True),
+                (True, True, True, True, True, True),
             ):
                 w, _ = generate_wasm2_module(19, *flags)
                 p = Path(td) / f"w2_{''.join(str(int(x)) for x in flags)}.wasm"
                 p.write_bytes(w)
-                proc = subprocess.run(["wasm-validate", str(p)], capture_output=True, text=True)
+                val_cmd = ["wasm-validate"]
+                if flags[5]:
+                    val_cmd.append("--enable-extended-const")
+                val_cmd.append(str(p))
+                proc = subprocess.run(val_cmd, capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, f"flags={flags}: {proc.stderr}")
 
     def test_token_equivalence_and_deterministic_raw_token(self) -> None:

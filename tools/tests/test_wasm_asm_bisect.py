@@ -443,5 +443,84 @@ class WasmAsmBisectTests(unittest.TestCase):
             self.assertEqual(res["rows"][0]["status"], "ok")
 
 
+    def test_jit_mapping_overlap_and_best_dump_selection(self) -> None:
+        gdb_maps = """
+          Start Addr           End Addr       Size     Offset  Perms  objfile
+      0x555555555000     0x555555558000     0x3000     0x1000  r-xp   /usr/bin/dtvm
+      0x7ffff6000000     0x7ffff6010000    0x10000        0x0  rw-p
+      0x7ffff7100000     0x7ffff7108000     0x8000        0x0  r-xp
+      0x7ffff7200000     0x7ffff7201000     0x1000        0x0  rwxp
+      0x7ffff7ff0000     0x7ffff7ff2000     0x2000        0x0  r-xp   [vdso]
+        """
+        all_exec = bisect.select_jit_mappings(gdb_maps)
+        self.assertEqual(
+            all_exec,
+            [
+                (0x7FFFF7100000, 0x7FFFF7108000, "r-xp"),
+                (0x7FFFF7200000, 0x7FFFF7201000, "rwxp"),
+            ],
+        )
+        # Disjoint rw-p linear memory munmap must not match executable pools.
+        self.assertEqual(
+            bisect.find_overlapping_exec_mappings(gdb_maps, 0x7FFFF6000000, 0x10000),
+            [],
+        )
+        # Overlapping munmap must capture the matching anonymous r-xp mapping.
+        self.assertEqual(
+            bisect.find_overlapping_exec_mappings(gdb_maps, 0x7FFFF7100000, 0x4000),
+            [(0x7FFFF7100000, 0x7FFFF7108000)],
+        )
+        self.assertEqual(
+            bisect.find_overlapping_exec_mappings(gdb_maps, 0x7FFFF7100000, 0),
+            [],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            zero_dump = t / "jit_0.bin"
+            stub_dump = t / "jit_1.bin"
+            code_dump = t / "jit_2.bin"
+            zero_dump.write_bytes(b"\x00" * 4096)
+            stub_dump.write_bytes(b"\xc3" * 16 + b"\x00" * 4080)
+            code_dump.write_bytes(b"\x90\x55\x48\x89\xe5" * 20 + b"\x00" * 1024)
+            best = bisect.pick_best_jit_dump([zero_dump, stub_dump, code_dump])
+            self.assertEqual(best, b"\x90\x55\x48\x89\xe5" * 20)
+            self.assertIsNone(bisect.pick_best_jit_dump([zero_dump]))
+
+    def test_capture_gdb_jit_disasm_uses_args_and_munmap_hook(self) -> None:
+        recorded_cmds = []
+
+        def fake_subproc(cmd, capture_output=True, text=True, errors="replace", timeout=30.0):
+            recorded_cmds.append(cmd)
+            if "-batch" in cmd:
+                script = Path(cmd[cmd.index("-x") + 1]).read_text(encoding="utf-8")
+                self.assertIn("catch syscall munmap", script)
+                self.assertIn("b exit", script)
+                self.assertIn("b _exit", script)
+                dump_dir_line = next(ln for ln in script.splitlines() if ln.startswith("dump_dir ="))
+                dump_dir = Path(dump_dir_line.split("(", 1)[1].rsplit(")", 1)[0].strip("'\""))
+                (dump_dir / "jit_0_7f_80.bin").write_bytes(b"\x90\xc3\x00\x00")
+                return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            return type(
+                "P",
+                (),
+                {"returncode": 0, "stdout": "   0:\t90\tnop\n   1:\tc3\tret\n", "stderr": ""},
+            )()
+
+        with patch.object(bisect.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \
+                patch.object(bisect.subprocess, "run", side_effect=fake_subproc):
+            asm, err = bisect.capture_gdb_jit_disasm(
+                Path("/fake/dtvm"),
+                ["-m", "singlepass", "-f", "run", "/tmp/my wasm.wasm", "--args", "1"],
+            )
+        self.assertIsNone(err)
+        self.assertIsNotNone(asm)
+        assert asm is not None
+        self.assertIn("ret", asm)
+        gdb_cmd = recorded_cmds[0]
+        self.assertIn("--args", gdb_cmd)
+        self.assertIn("/tmp/my wasm.wasm", gdb_cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

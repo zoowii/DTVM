@@ -730,8 +730,8 @@ def extract_wat_from_wasm(wasm_path: Path) -> Optional[str]:
     return proc.stdout
 
 
-def select_jit_mapping(mappings_text: str) -> Optional[Tuple[int, int]]:
-    """Select the largest anonymous executable mapping from GDB ``info proc mappings``."""
+def _parse_proc_mappings(mappings_text: str) -> List[Tuple[int, int, str, str]]:
+    """Parse GDB ``info proc mappings`` into ``(start, end, perms, objfile)`` rows."""
     perms_idx = 3
     for ln in mappings_text.splitlines():
         if "Start Addr" in ln and "Perms" in ln:
@@ -752,7 +752,7 @@ def select_jit_mapping(mappings_text: str) -> Optional[Tuple[int, int]]:
                 col += 1
             break
 
-    candidates: List[Tuple[int, int, int, int]] = []
+    rows: List[Tuple[int, int, str, str]] = []
     for ln in mappings_text.splitlines():
         parts = ln.split()
         if len(parts) <= perms_idx:
@@ -760,22 +760,197 @@ def select_jit_mapping(mappings_text: str) -> Optional[Tuple[int, int]]:
         if not (parts[0].startswith("0x") and parts[1].startswith("0x")):
             continue
         perms = parts[perms_idx]
+        if perms.startswith("0x"):
+            continue
         objfile = " ".join(parts[perms_idx + 1 :]).strip()
-        if objfile != "":
-            continue
-        if "x" not in perms or perms.startswith("0x"):
-            continue
         start = int(parts[0], 16)
         end = int(parts[1], 16)
+        if end > start:
+            rows.append((start, end, perms, objfile))
+    return rows
+
+
+def select_jit_mappings(
+    mappings_text: str,
+    max_size: int = 64 * 1024 * 1024,
+) -> List[Tuple[int, int, str]]:
+    """Return all anonymous executable mappings from GDB ``info proc mappings``."""
+    out: List[Tuple[int, int, str]] = []
+    for start, end, perms, objfile in _parse_proc_mappings(mappings_text):
+        if objfile != "" or "x" not in perms:
+            continue
         size = end - start
-        if 0 < size <= 64 * 1024 * 1024:
-            # Prefer writable+executable (rwx) JIT pools over read+exec stubs.
-            rw_pref = 1 if "w" in perms else 0
-            candidates.append((rw_pref, size, start, end))
+        if 0 < size <= max_size:
+            out.append((start, end, perms))
+    out.sort(key=lambda item: (item[1] - item[0], 1 if "w" in item[2] else 0), reverse=True)
+    return out
+
+
+def select_jit_mapping(mappings_text: str) -> Optional[Tuple[int, int]]:
+    """Select the largest anonymous executable mapping from GDB ``info proc mappings``."""
+    candidates: List[Tuple[int, int, int, int]] = []
+    for start, end, perms in select_jit_mappings(mappings_text):
+        size = end - start
+        # Prefer writable+executable (rwx) JIT pools over read+exec stubs.
+        rw_pref = 1 if "w" in perms else 0
+        candidates.append((rw_pref, size, start, end))
     if not candidates:
         return None
     candidates.sort(reverse=True)
     return candidates[0][2], candidates[0][3]
+
+
+def find_overlapping_exec_mappings(
+    mappings_text: str,
+    addr: int,
+    length: int,
+    max_size: int = 64 * 1024 * 1024,
+) -> List[Tuple[int, int]]:
+    """Return anonymous executable mappings overlapping ``[addr, addr + length)``."""
+    if length <= 0:
+        return []
+    req_end = addr + length
+    hits: List[Tuple[int, int]] = []
+    for start, end, _perms in select_jit_mappings(mappings_text, max_size=max_size):
+        if start < req_end and end > addr:
+            hits.append((start, end))
+    return hits
+
+
+def pick_best_jit_dump(dump_paths: Sequence[Path]) -> Optional[bytes]:
+    """Return the largest non-zero trimmed JIT code dump from captured candidates."""
+    best: Optional[bytes] = None
+    for path in dump_paths:
+        if not path.is_file() or path.stat().st_size == 0:
+            continue
+        trimmed = path.read_bytes().rstrip(b"\x00")
+        if not trimmed:
+            continue
+        if best is None or len(trimmed) > len(best):
+            best = trimmed
+    return best
+
+
+def _build_gdb_capture_script(dump_dir: Path, map_txt: Path) -> str:
+    return f"""import pathlib
+import gdb
+
+dump_dir = pathlib.Path({str(dump_dir)!r})
+map_txt = pathlib.Path({str(map_txt)!r})
+dumped_ranges = set()
+dump_idx = 0
+
+def parse_anon_exec(info):
+    perms_idx = 3
+    for ln in info.splitlines():
+        if 'Start Addr' in ln and 'Perms' in ln:
+            hdr, col, i = ln.split(), 0, 0
+            while i < len(hdr):
+                if hdr[i] in ('Start', 'End') and i + 1 < len(hdr) and hdr[i + 1] == 'Addr':
+                    i += 2
+                    col += 1
+                    continue
+                if hdr[i] == 'Perms':
+                    perms_idx = col
+                    break
+                i += 1
+                col += 1
+            break
+    out = []
+    for ln in info.splitlines():
+        parts = ln.split()
+        if len(parts) <= perms_idx or not parts[0].startswith('0x') or not parts[1].startswith('0x'):
+            continue
+        perms = parts[perms_idx]
+        obj = ' '.join(parts[perms_idx + 1:]).strip()
+        if obj != '' or 'x' not in perms or perms.startswith('0x'):
+            continue
+        s, e = int(parts[0], 16), int(parts[1], 16)
+        if 0 < e - s <= 64 * 1024 * 1024:
+            out.append((s, e, perms))
+    return out
+
+def dump_ranges(ranges, info):
+    global dump_idx
+    if not map_txt.exists() and ranges:
+        map_txt.write_text(info)
+    for s, e, _perms in ranges:
+        key = (s, e)
+        if key in dumped_ranges:
+            continue
+        out_path = dump_dir / f'jit_{{dump_idx}}_{{s:x}}_{{e:x}}.bin'
+        try:
+            gdb.execute(f'dump binary memory {{out_path}} 0x{{s:x}} 0x{{e:x}}')
+            dumped_ranges.add(key)
+            dump_idx += 1
+        except gdb.error:
+            pass
+
+gdb.execute('set pagination off')
+gdb.execute('set confirm off')
+gdb.execute('set breakpoint pending on')
+gdb.execute('b exit')
+gdb.execute('b _exit')
+try:
+    gdb.execute('catch syscall munmap')
+except gdb.error:
+    gdb.execute('b munmap')
+
+def capture_current(at_exit=False):
+    try:
+        info = gdb.execute('info proc mappings', to_string=True)
+    except gdb.error:
+        return
+    all_exec = parse_anon_exec(info)
+    if not all_exec:
+        return
+    if at_exit:
+        dump_ranges(all_exec, info)
+        return
+    try:
+        addr = int(gdb.parse_and_eval('(unsigned long)$rdi'))
+        length = int(gdb.parse_and_eval('(unsigned long)$rsi'))
+    except gdb.error:
+        dump_ranges(all_exec, info)
+        return
+    req_end = addr + length
+    hits = [r for r in all_exec if length > 0 and r[0] < req_end and r[1] > addr]
+    if hits:
+        dump_ranges(hits, info)
+
+def current_frame_line():
+    try:
+        out = gdb.execute('frame', to_string=True)
+    except gdb.error:
+        return ''
+    lines = out.splitlines()
+    return lines[0] if lines else ''
+
+def at_exit_stop(first):
+    return ' in exit ' in first or ' in _exit ' in first or ' in __GI__exit ' in first or ' in __run_exit_handlers ' in first
+
+try:
+    gdb.execute('run', to_string=True)
+except gdb.error:
+    pass
+
+for _ in range(512):
+    try:
+        if not gdb.selected_inferior().is_valid() or len(gdb.selected_inferior().threads()) == 0:
+            break
+    except gdb.error:
+        break
+    first = current_frame_line()
+    if at_exit_stop(first):
+        capture_current(at_exit=True)
+        break
+    if 'munmap' in first:
+        capture_current(at_exit=False)
+    try:
+        gdb.execute('continue', to_string=True)
+    except gdb.error:
+        break
+"""
 
 
 def capture_gdb_jit_disasm(
@@ -783,7 +958,7 @@ def capture_gdb_jit_disasm(
     dtvm_args: Sequence[str],
     timeout: float = 30.0,
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Capture executable anonymous JIT mappings at exit via ``gdb -batch``."""
+    """Capture executable anonymous JIT mappings before munmap/exit via ``gdb -batch``."""
     gdb = shutil.which("gdb")
     if not gdb:
         return None, "gdb not found"
@@ -791,62 +966,20 @@ def capture_gdb_jit_disasm(
     if not objdump:
         return None, "objdump not found"
     with tempfile.TemporaryDirectory() as tmp:
-        dump_bin = Path(tmp) / "jit.bin"
-        map_txt = Path(tmp) / "maps.txt"
-        py_helper = (
-            "python\n"
-            "import gdb\n"
-            f"out_map = open({str(map_txt)!r}, 'w')\n"
-            "info = gdb.execute('info proc mappings', to_string=True)\n"
-            "out_map.write(info)\n"
-            "out_map.close()\n"
-            "perms_idx = 4\n"
-            "for ln in info.splitlines():\n"
-            "    if 'Start Addr' in ln and 'Perms' in ln:\n"
-            "        hdr, col, i = ln.split(), 0, 0\n"
-            "        while i < len(hdr):\n"
-            "            if hdr[i] in ('Start', 'End') and i + 1 < len(hdr) and hdr[i + 1] == 'Addr':\n"
-            "                i += 2; col += 1; continue\n"
-            "            if hdr[i] == 'Perms':\n"
-            "                perms_idx = col; break\n"
-            "            i += 1; col += 1\n"
-            "        break\n"
-            "cands = []\n"
-            "for ln in info.splitlines():\n"
-            "    parts = ln.split()\n"
-            "    if len(parts) <= perms_idx or not parts[0].startswith('0x') or not parts[1].startswith('0x'):\n"
-            "        continue\n"
-            "    perms = parts[perms_idx]\n"
-            "    obj = ' '.join(parts[perms_idx + 1:]).strip()\n"
-            "    if obj != '' or 'x' not in perms or perms.startswith('0x'):\n"
-            "        continue\n"
-            "    s, e = int(parts[0], 16), int(parts[1], 16)\n"
-            "    if 0 < e - s <= 64 * 1024 * 1024:\n"
-            "        cands.append((1 if 'w' in perms else 0, e - s, s, e))\n"
-            "if cands:\n"
-            "    cands.sort(reverse=True)\n"
-            "    _, _, s, e = cands[0]\n"
-            f"    gdb.execute(f'dump binary memory {str(dump_bin)} 0x{{s:x}} 0x{{e:x}}')\n"
-            "end\n"
-        )
+        tmp_path = Path(tmp)
+        dump_dir = tmp_path / "dumps"
+        dump_dir.mkdir()
+        map_txt = tmp_path / "maps.txt"
+        script_py = tmp_path / "capture.py"
+        script_py.write_text(_build_gdb_capture_script(dump_dir, map_txt), encoding="utf-8")
         cmd = [
             gdb,
             "-batch",
-            "-ex",
-            "set pagination off",
-            "-ex",
-            "set breakpoint pending on",
-            "-ex",
-            "b exit",
-            "-ex",
-            "b _exit",
-            "-ex",
-            f"run {' '.join(dtvm_args)}",
-            "-ex",
-            py_helper,
-            "-ex",
-            "quit",
+            "-x",
+            str(script_py),
+            "--args",
             str(dtvm_bin),
+            *list(dtvm_args),
         ]
         try:
             proc = subprocess.run(
@@ -858,15 +991,17 @@ def capture_gdb_jit_disasm(
             )
         except (OSError, subprocess.SubprocessError) as exc:
             return None, f"gdb failed: {exc}"
-        if not dump_bin.is_file() or dump_bin.stat().st_size == 0:
+        dumps = sorted(dump_dir.glob("jit_*.bin"))
+        if not dumps:
             note = "no anonymous executable JIT mapping captured"
             if proc.returncode != 0:
                 note += f" (gdb rc={proc.returncode})"
             return None, note
-        # Trim trailing zero pages from mmap'd code pool for cleaner disassembly.
-        raw = dump_bin.read_bytes().rstrip(b"\x00")
+        # Trim trailing zero pages and pick largest non-zero JIT code pool.
+        raw = pick_best_jit_dump(dumps)
         if not raw:
             return None, "JIT mapping was all zeroes"
+        dump_bin = tmp_path / "jit_best.bin"
         dump_bin.write_bytes(raw)
         od = subprocess.run(
             [objdump, "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", str(dump_bin)],

@@ -8,7 +8,7 @@
     "zuk_standin": "Paper WAPM row 'zuk' is reproduced with fortune.wasm (same as scripts/run_lazy_20.sh).",
     "scales": "fib/overflow 'dev' matches Phase 1.5 (1e6 iters). 'paper' matches REPRODUCE_fib_overflow_5way.md (500M fib / 100M overflow).",
     "lazy_priv": "Canonical mode 'lazy-priv' runs multipass with --enable-multipass-lazy --enable-lazy-private-tiering.",
-    "wasm2": "Same-wasm Wasm 2.0 preset exercising bulk-memory, saturating float-to-int, and sign-extension opcodes enabled by #721."
+    "wasm2": "Same-wasm Wasm 2.0/3.0 preset exercising bulk-memory, saturating float-to-int, sign-extension, typed-select (0x1c), and extended-const proposals enabled by #721 and #729."
   },
   "polybench": {
     "dir": "benchmarks/polybenchc",
@@ -431,6 +431,16 @@
       "runtimes": ["dtvm", "wasmtime"]
     },
     {
+      "id": "wasm2_signext_select",
+      "suite": "wasm2",
+      "wasm": "../workloads/wasm2_signext_select.wasm",
+      "kind": "reactor",
+      "function": "run",
+      "args": ["8000"],
+      "fairness": "same-wasm",
+      "runtimes": ["dtvm", "wasmtime"]
+    },
+    {
       "id": "swap_pool_non_dtvm_O2",
       "suite": "wasm2",
       "wasm": "benchmarks/overflow/perf_test_swap_pool_non_dtvm_O2.wasm",
@@ -476,6 +486,7 @@
     ],
     "wasm2": [
       "wasm2_bulk_ops",
+      "wasm2_signext_select",
       "swap_pool_non_dtvm_O2"
     ],
     "all": "all"

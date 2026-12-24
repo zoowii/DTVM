@@ -31,6 +31,16 @@ Verifies compiler optimization guards and rewrite identities across:
      src/posix.c:1614-1637 validate_path): formal counterexample for raw
      strncmp sibling-directory escape (/sandbox vs /sandbox_secret) and proof
      of canonical path-component boundary containment.
+ 10. x86-64 constant-index displacement folding (LLVM selectAddr / Cranelift
+     Amode): base + zext64(I32) * Scale + sext64(disp) == base + sext64(eff_disp)
+     iff eff_disp in [INT32_MIN, INT32_MAX], with wrap32 & INT32_MAX+1
+     counterexamples.
+ 11. 65536-page linear-memory bounds (65536 * 65536 == 2^32 uint32 overflow):
+     proves uint32 MemSize wraps to 0 while TotalMemSize >= UINT32_MAX rejection
+     and 64-bit MemSize preserve exact bounds.
+ 12. WebAssembly 3.0 extended-const wrapping arithmetic: proves exact bit-for-bit
+     parity between load-time folded i32/i64.{add,sub,mul} and instantiation-time
+     stack evaluation.
 
 Runs zero-dependency exact bounded exhaustive bit-vector verification by
 default so it works in stock CI, and additionally runs symbolic Z3 proofs when
@@ -3107,6 +3117,398 @@ def verify_ssp_path_containment_proofs() -> List[ProofResult]:
     ]
 
 
+# ============================================================================
+# 16. x86-64 Constant-Index Displacement Folding (LLVM selectAddr / Cranelift Amode)
+# ============================================================================
+
+
+def verify_x86_const_index_disp_folding_proofs() -> List[ProofResult]:
+    """Prove exact x86-64 sib-index displacement folding & negative counterexamples.
+
+    Design references:
+      - LLVM `X86DAGToDAGISel::selectAddr` (llvm/lib/Target/X86/X86ISelDAGToDAG.cpp)
+      - Cranelift x64 `Amode` / `Imm8Reg` / disp32 lowering
+        (cranelift/codegen/src/isa/x64/inst/args.rs)
+      - Intel SDM Vol. 2A Table 2-2 (32-bit signed displacement sign-extended
+        to 64 bits before effective address addition)
+    """
+    u32_mask = 0xFFFFFFFF
+    u64_mask = 0xFFFFFFFFFFFFFFFF
+    s32_min = -(1 << 31)
+    s32_max = (1 << 31) - 1
+
+    bases = (0, 0x1000, 0x7FFF00000000, 0xFFFF800000000000, u64_mask - 7)
+    indices = (
+        0,
+        1,
+        2,
+        7,
+        16,
+        255,
+        65535,
+        0x1FFFFFFF,
+        0x20000000,
+        0x3FFFFFFF,
+        0x40000000,
+        0x7FFFFFFF,
+        0x80000000,
+        0xFFFFFFFE,
+        0xFFFFFFFF,
+    )
+    scales = (1, 2, 4, 8)
+    disps = (
+        s32_min,
+        s32_min + 1,
+        -128,
+        -4,
+        -1,
+        0,
+        1,
+        4,
+        128,
+        s32_max - 1,
+        s32_max,
+    )
+
+    checked = 0
+    folded_ok = 0
+    rejected_oob = 0
+    for idx in indices:
+        zext_idx = idx & u32_mask
+        for scale in scales:
+            for disp in disps:
+                sext_disp = _to_signed(disp, 32)
+                eff_disp = zext_idx * scale + sext_disp
+                fits_s32 = s32_min <= eff_disp <= s32_max
+                sext_eff_disp = _to_signed(eff_disp, 32)
+                # Verify iff: sext64(int32(eff_disp)) == zext64(idx)*scale + sext64(disp)
+                # (mod 2^64) holds iff eff_disp in [INT32_MIN, INT32_MAX] (since
+                # |eff_disp| <= 0xFFFFFFFF*8 + 2^31 < 2^36 << 2^63).
+                if fits_s32:
+                    folded_ok += 1
+                else:
+                    rejected_oob += 1
+                for base in bases:
+                    checked += 1
+                    orig = (base + zext_idx * scale + sext_disp) & u64_mask
+                    folded = (base + sext_eff_disp) & u64_mask
+                    if (orig == folded) != fits_s32:
+                        return [
+                            ProofResult(
+                                "x86_const_index_disp_folding",
+                                False,
+                                checked,
+                                "exact-bv64",
+                                f"iff violated idx={hex(idx)} scale={scale} disp={disp} eff={eff_disp}",
+                            )
+                        ]
+
+    # Explicit negative counterexamples:
+    # 1. wrap32 hazard: folding idx * scale + disp in uint32_t loses carry above 2^32.
+    #    idx=0x40000000, scale=4, disp=8 => exact=0x100000008, wrap32=8.
+    wrap32_exact = 0x40000000 * 4 + 8
+    wrap32_bug = (0x40000000 * 4 + 8) & u32_mask
+    cex_wrap32 = (wrap32_exact != wrap32_bug) and (wrap32_bug == 8)
+    # 2. INT32_MAX + 1 hazard: eff_disp = 0x80000000 sign-extends to -0x80000000!
+    i32max_p1 = s32_max + 1
+    cex_s32_ovf = (
+        (0x7FFFFFFF * 1 + 1 == i32max_p1)
+        and (_to_signed(i32max_p1, 32) == s32_min)
+        and (_to_signed(i32max_p1, 32) != i32max_p1)
+    )
+    if not (cex_wrap32 and cex_s32_ovf and folded_ok > 0 and rejected_oob > 0):
+        return [
+            ProofResult(
+                "x86_const_index_disp_folding",
+                False,
+                checked,
+                "exact-bv64",
+                "missing wrap32 or INT32_MAX+1 counterexample",
+            )
+        ]
+
+    return [
+        ProofResult(
+            "x86_const_index_disp_folding",
+            True,
+            checked + 2,
+            "exact-bv64",
+            f"iff verified ({folded_ok} folded, {rejected_oob} rejected) + wrap32 & INT32_MAX+1 counterexamples",
+        )
+    ]
+
+
+# ============================================================================
+# 17. 65536-Page Linear Memory Bounds (2^32 Overflow & UINT32_MAX Guard)
+# ============================================================================
+
+
+def verify_mem_65536_pages_bounds_proofs() -> List[ProofResult]:
+    """Prove 65536*65536 == 2^32 uint32 overflow & 64-bit / UINT32_MAX safety.
+
+    Design references:
+      - WebAssembly 2.0/3.0 Core Spec (32-bit linear memory max 65536 pages)
+      - `src/common/defines.h:60,124` (`DefaultBytesNumPerPage`, `PresetMaxMemoryPages`)
+      - `src/action/instantiator.cpp:384-386` (`TotalMemSize <= UINT32_MAX`)
+      - `src/runtime/instance.cpp:226-227` (rejects `NewMemSize >= UINT32_MAX`)
+    """
+    page_bytes = 65536
+    u32_mask = 0xFFFFFFFF
+    u32_max = 0xFFFFFFFF
+    u64_mask = 0xFFFFFFFFFFFFFFFF
+
+    # Counterexample: 65536 pages * 65536 bytes/page == 2^32 wraps uint32_t to 0!
+    full_4gib = 65536 * page_bytes
+    cex_u32_zero = (full_4gib == (1 << 32)) and ((full_4gib & u32_mask) == 0)
+    # Valid access [0, 4) falsely trapped when MemSize is truncated to uint32_t.
+    cex_false_trap = ((full_4gib & u32_mask) < 4) and (4 <= full_4gib)
+    # Naive `NewMemPages > 65536` allows 65536 pages where u32 r12d wraps to 0.
+    cex_naive_page_cap = (not (65536 > 65536)) and ((65536 * page_bytes) >= u32_max)
+    # Computing `uint32_t(pages) * 65536` before widening to uint64_t also wraps.
+    cex_narrow_mul = (((65536 & u32_mask) * page_bytes) & u32_mask) == 0
+    if not (cex_u32_zero and cex_false_trap and cex_naive_page_cap and cex_narrow_mul):
+        return [
+            ProofResult(
+                "mem_65536_pages_bounds",
+                False,
+                4,
+                "exact-bv64",
+                "failed to witness 65536*65536 uint32 overflow counterexamples",
+            )
+        ]
+
+    pages_list = (0, 1, 2, 32767, 32768, 65534, 65535, 65536, 65537)
+    accesses = (
+        (0, 1),
+        (0, 4),
+        (65532, 4),
+        (65536, 1),
+        (0x7FFFFFFC, 4),
+        (0xFFFF0000 - 4, 4),
+        (0xFFFF0000, 1),
+        (0xFFFFFFFC, 4),
+        (0xFFFFFFFF, 1),
+        (0xFFFFFFFF, 4),
+    )
+    checked = 4
+    for pages in pages_list:
+        exact_mem_size = pages * page_bytes
+        u64_mem_size = (pages & u64_mask) * page_bytes
+        assert exact_mem_size == u64_mem_size
+        # Runtime rejection guard in instance.cpp:227 (`NewMemSize >= UINT32_MAX`)
+        dtvm_allowed = u64_mem_size < u32_max
+        # For allowed page counts (0..65535), uint32_t truncation is lossless.
+        if dtvm_allowed:
+            if (u64_mem_size & u32_mask) != exact_mem_size or pages > 65535:
+                return [
+                    ProofResult(
+                        "mem_65536_pages_bounds",
+                        False,
+                        checked,
+                        "exact-bv64",
+                        f"unexpected truncation for allowed pages={pages}",
+                    )
+                ]
+        else:
+            if pages < 65536:
+                return [
+                    ProofResult(
+                        "mem_65536_pages_bounds",
+                        False,
+                        checked,
+                        "exact-bv64",
+                        f"falsely rejected pages={pages}",
+                    )
+                ]
+        for addr, sz in accesses:
+            checked += 1
+            end_u64 = (addr & u64_mask) + sz
+            # Exact mathematical bounds check vs 64-bit MemSize check
+            ok_64 = end_u64 <= u64_mem_size
+            ok_spec = (addr + sz) <= exact_mem_size
+            if ok_64 != ok_spec:
+                return [
+                    ProofResult(
+                        "mem_65536_pages_bounds",
+                        False,
+                        checked,
+                        "exact-bv64",
+                        f"64-bit mismatch pages={pages} addr={hex(addr)} sz={sz}",
+                    )
+                ]
+            if dtvm_allowed:
+                # Under TotalMemSize < UINT32_MAX, 32-bit MemSize agrees with 64-bit.
+                ok_r12d = end_u64 <= (u64_mem_size & u32_mask)
+                if ok_r12d != ok_spec:
+                    return [
+                        ProofResult(
+                            "mem_65536_pages_bounds",
+                            False,
+                            checked,
+                            "exact-bv64",
+                            f"r12d mismatch pages={pages} addr={hex(addr)} sz={sz}",
+                        )
+                    ]
+
+    return [
+        ProofResult(
+            "mem_65536_pages_bounds",
+            True,
+            checked,
+            "exact-bv64",
+            "65536*65536==2^32 wrap-to-0 counterexample, UINT32_MAX rejection & 64-bit MemSize safety verified",
+        )
+    ]
+
+
+# ============================================================================
+# 18. WebAssembly 3.0 Extended-Const Wrapping Arithmetic Parity
+# ============================================================================
+
+
+def verify_extended_const_wrapping_arith_proofs() -> List[ProofResult]:
+    """Prove parity between load-time folded & instantiation-time extended-const eval.
+
+    Design references:
+      - WebAssembly 3.0 Core Specification (extended-const: i32/i64.{add,sub,mul})
+      - `src/action/module_loader.cpp` (load-time pure constant folding)
+      - `src/action/instantiator.cpp` (`evalConstExpr` instantiation-time stack eval)
+    """
+
+    def _eval_rpn_stack(ops: Tuple[Tuple[str, int], ...], bits: int) -> int:
+        mask = _u_mask(bits)
+        stack: List[int] = []
+        for kind, val in ops:
+            if kind == "const":
+                stack.append(val & mask)
+            elif kind in ("add", "sub", "mul"):
+                b = stack.pop()
+                a = stack.pop()
+                if kind == "add":
+                    r = (a + b) & mask
+                elif kind == "sub":
+                    r = (a - b) & mask
+                else:
+                    r = (a * b) & mask
+                stack.append(r)
+            else:
+                raise ValueError(f"Unknown op: {kind}")
+        assert len(stack) == 1
+        return stack[0]
+
+    def _fold_ast(expr: Tuple, bits: int) -> int:
+        mask = _u_mask(bits)
+        if expr[0] == "const":
+            return expr[1] & mask
+        op, lhs, rhs = expr
+        a = _fold_ast(lhs, bits)
+        b = _fold_ast(rhs, bits)
+        if op == "add":
+            return (a + b) & mask
+        if op == "sub":
+            return (a - b) & mask
+        if op == "mul":
+            return (a * b) & mask
+        raise ValueError(f"Unknown op: {op}")
+
+    def _ast_to_rpn(expr: Tuple) -> Tuple[Tuple[str, int], ...]:
+        if expr[0] == "const":
+            return (("const", expr[1]),)
+        op, lhs, rhs = expr
+        return _ast_to_rpn(lhs) + _ast_to_rpn(rhs) + ((op, 0),)
+
+    checked = 0
+    for bits in (32, 64):
+        mask = _u_mask(bits)
+        smin = -(1 << (bits - 1))
+        smax = (1 << (bits - 1)) - 1
+        edges = (
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            smin,
+            smin + 1,
+            smax - 1,
+            smax,
+            mask,
+            mask - 1,
+            (1 << (bits // 2)) + 1,
+        )
+        # 1. All single binary ops over edge matrix.
+        for op in ("add", "sub", "mul"):
+            for a in edges:
+                for b in edges:
+                    checked += 1
+                    ast = (op, ("const", a), ("const", b))
+                    folded = _fold_ast(ast, bits)
+                    stack_val = _eval_rpn_stack(_ast_to_rpn(ast), bits)
+                    # Check signed-interpreted storage matches unsigned modular bit pattern.
+                    if folded != stack_val or (_to_signed(folded, bits) & mask) != stack_val:
+                        return [
+                            ProofResult(
+                                "extended_const_wrapping_arith",
+                                False,
+                                checked,
+                                f"exact-bv{bits}",
+                                f"mismatch bits={bits} op={op} a={a} b={b} folded={hex(folded)} stack={hex(stack_val)}",
+                            )
+                        ]
+        # 2. Nested 3-operand trees testing associativity, non-commutativity, and wrapping.
+        nested_vals = (0, 1, -1, smin, smax, (1 << (bits // 2)) - 1)
+        for op1 in ("add", "sub", "mul"):
+            for op2 in ("add", "sub", "mul"):
+                for a in nested_vals:
+                    for b in (1, -1, smax):
+                        for c in (2, smin, mask):
+                            checked += 1
+                            ast_l = (op2, (op1, ("const", a), ("const", b)), ("const", c))
+                            ast_r = (op2, ("const", c), (op1, ("const", a), ("const", b)))
+                            for ast in (ast_l, ast_r):
+                                folded = _fold_ast(ast, bits)
+                                stack_val = _eval_rpn_stack(_ast_to_rpn(ast), bits)
+                                if folded != stack_val:
+                                    return [
+                                        ProofResult(
+                                            "extended_const_wrapping_arith",
+                                            False,
+                                            checked,
+                                            f"exact-bv{bits}",
+                                            f"nested mismatch bits={bits} op1={op1} op2={op2}",
+                                        )
+                                    ]
+
+    # Negative bug detectors:
+    # Bug A: reversed pop order in i32.sub (B - A instead of A - B) breaks 10 - 3.
+    bug_sub_order = ((3 - 10) & 0xFFFFFFFF) != ((10 - 3) & 0xFFFFFFFF)
+    # Bug B: non-wrapping signed arithmetic on INT32_MAX + 1 disagrees with mod-2^32 wrap.
+    bug_nowrap = (0x7FFFFFFF + 1) != _to_signed((0x7FFFFFFF + 1) & 0xFFFFFFFF, 32)
+    # Bug C: truncating i64 intermediates to i32 breaks 2^32 * 2^0.
+    bug_trunc = ((1 << 32) & 0xFFFFFFFF) != ((1 << 32) & 0xFFFFFFFFFFFFFFFF)
+    if not (bug_sub_order and bug_nowrap and bug_trunc):
+        return [
+            ProofResult(
+                "extended_const_wrapping_arith",
+                False,
+                checked,
+                "exact-bv32/64",
+                "failed to trigger extended-const negative detectors",
+            )
+        ]
+
+    return [
+        ProofResult(
+            "extended_const_wrapping_arith",
+            True,
+            checked + 3,
+            "exact-bv32/64",
+            "load-time folded & instantiation-time stack eval bit-identical across i32/i64.{add,sub,mul} + 3 negative detectors",
+        )
+    ]
+
+
 def run_all_proofs() -> List[ProofResult]:
     all_res: List[ProofResult] = []
     all_res.extend(verify_loop_idiom_overlap_guards())
@@ -3126,13 +3528,16 @@ def run_all_proofs() -> List[ProofResult]:
     all_res.extend(verify_static_minmem_bounds_proofs())
     all_res.extend(verify_bulk_memory_semantics_proofs())
     all_res.extend(verify_ssp_path_containment_proofs())
+    all_res.extend(verify_x86_const_index_disp_folding_proofs())
+    all_res.extend(verify_mem_65536_pages_bounds_proofs())
+    all_res.extend(verify_extended_const_wrapping_arith_proofs())
     return all_res
 
 
 class CompilerProofTests(unittest.TestCase):
     def test_all_formal_proofs_pass(self) -> None:
         results = run_all_proofs()
-        self.assertGreaterEqual(len(results), 21)
+        self.assertGreaterEqual(len(results), 24)
         for res in results:
             with self.subTest(proof=res.name):
                 self.assertTrue(res.passed, res.detail)

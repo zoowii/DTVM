@@ -40,7 +40,7 @@ MVP_FLAGS = [
     "--disable-reference-types",
 ]
 
-WASM2_WORKLOADS = {"wasm2_bulk_ops"}
+WASM2_WORKLOADS = {"wasm2_bulk_ops", "wasm2_signext_select"}
 
 # In WABT 1.0.34+, bulk-memory and saturating-float-to-int are enabled by
 # default (only --disable-* flags exist); other post-MVP extensions stay off.
@@ -52,6 +52,13 @@ WASM2_FLAGS = [
     "--disable-reference-types",
 ]
 
+WASM2_SIGNEXT_SELECT_FLAGS = [
+    "--disable-mutable-globals",
+    "--disable-simd",
+    "--disable-multi-value",
+    "--enable-extended-const",
+]
+
 REQUIRED_WASM2_MNEMONICS = (
     "memory.copy",
     "memory.fill",
@@ -61,6 +68,13 @@ REQUIRED_WASM2_MNEMONICS = (
     "i32.trunc_sat_f64_u",
     "i64.trunc_sat_f64_s",
     "i64.trunc_sat_f64_u",
+)
+
+REQUIRED_WASM2_SIGNEXT_SELECT_MNEMONICS = (
+    "i32.extend8_s",
+    "i32.extend16_s",
+    "i64.extend32_s",
+    "select",
 )
 
 FORBIDDEN_WASM2_PREFIXES = (0xFD, 0xFE)
@@ -87,6 +101,7 @@ DEFAULT_ITERS: Dict[str, int] = {
     "chacha20_stream": 4000,
     "fe25519_arith": 1000,
     "wasm2_bulk_ops": 2000,
+    "wasm2_signext_select": 8000,
 }
 
 MODE_FLAGS: Dict[str, List[str]] = {
@@ -245,11 +260,91 @@ def scan_wasm2_opcodes(wasm_path: Path) -> List[str]:
     return violations
 
 
-def compile_and_validate_wat(wat_path: Path, wasm_path: Path, is_wasm2: bool = False) -> None:
+def scan_wasm2_signext_select_opcodes(wasm_path: Path) -> List[str]:
+    """Validate sign-ext (0xC0/0xC1/0xC4), typed-select (0x1C), and
+    extended-const global/data init expressions while excluding SIMD/atomics."""
+    violations: List[str] = []
+    data = wasm_path.read_bytes()
+    if data[:8] != b"\x00asm\x01\x00\x00\x00":
+        return [f"{wasm_path.name}: bad Wasm magic/version header"]
+
+    objdump = shutil.which("wasm-objdump")
+    if not objdump:
+        return [f"{wasm_path.name}: wasm-objdump required to verify Wasm 2.0/3.0 opcodes"]
+
+    proc = subprocess.run(
+        [objdump, "-d", str(wasm_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    seen_ops = set()
+    found_mnemonics = set()
+    for line in proc.stdout.splitlines():
+        m = re.match(r"\s*[0-9a-f]+:\s+([0-9a-f ]+?)\s+\|\s+(.*)$", line)
+        if not m:
+            continue
+        raw_bytes = [int(tok, 16) for tok in m.group(1).split()]
+        asm_text = m.group(2).strip()
+        if raw_bytes:
+            op = raw_bytes[0]
+            seen_ops.add(op)
+            if op in FORBIDDEN_WASM2_PREFIXES:
+                violations.append(f"{wasm_path.name}: forbidden Wasm2+ prefix 0x{op:02x} ({asm_text})")
+        for bad in FORBIDDEN_WASM2_MNEMONICS:
+            if bad in asm_text:
+                violations.append(f"{wasm_path.name}: forbidden mnemonic {bad!r} ({asm_text})")
+        for req in REQUIRED_WASM2_SIGNEXT_SELECT_MNEMONICS:
+            if asm_text == req or asm_text.startswith(req + " "):
+                found_mnemonics.add(req)
+
+    for op, label in ((0xC0, "i32.extend8_s"), (0xC1, "i32.extend16_s"), (0xC4, "i64.extend32_s"), (0x1C, "typed select (0x1c)")):
+        if op not in seen_ops:
+            violations.append(f"{wasm_path.name}: missing required opcode 0x{op:02x} ({label})")
+    missing = [req for req in REQUIRED_WASM2_SIGNEXT_SELECT_MNEMONICS if req not in found_mnemonics]
+    if missing:
+        violations.append(f"{wasm_path.name}: missing required mnemonics: {missing}")
+
+    # Verify Global (sec 6) and Data (sec 11) sections contain extended-const arith ops.
+    has_ext_const = False
+    pos = 8
+    while pos < len(data):
+        sec_id = data[pos]
+        pos += 1
+        sec_size, pos = _read_u32_leb(data, pos)
+        sec_end = pos + sec_size
+        if sec_id in (6, 11):
+            payload = data[pos:sec_end]
+            if any(b in payload for b in (0x6A, 0x6B, 0x6C, 0x7C, 0x7D, 0x7E)):
+                has_ext_const = True
+        pos = sec_end
+    if not has_ext_const:
+        violations.append(f"{wasm_path.name}: expected extended-const arith ops in Global/Data section")
+    return violations
+
+
+def _flags_for_workload(name: str) -> List[str]:
+    if name == "wasm2_signext_select":
+        return WASM2_SIGNEXT_SELECT_FLAGS
+    if name in WASM2_WORKLOADS:
+        return WASM2_FLAGS
+    return MVP_FLAGS
+
+
+def _scan_workload_opcodes(name: str, wasm_path: Path) -> List[str]:
+    if name == "wasm2_signext_select":
+        return scan_wasm2_signext_select_opcodes(wasm_path)
+    if name in WASM2_WORKLOADS:
+        return scan_wasm2_opcodes(wasm_path)
+    return scan_wasm_mvp_opcodes(wasm_path)
+
+
+def compile_and_validate_wat(wat_path: Path, wasm_path: Path, name: str = "") -> None:
     wat2wasm = shutil.which("wat2wasm")
     if not wat2wasm:
         raise RuntimeError("wat2wasm not found in PATH")
-    flags = WASM2_FLAGS if is_wasm2 else MVP_FLAGS
+    is_wasm2 = name in WASM2_WORKLOADS
+    flags = _flags_for_workload(name)
     subprocess.run(
         [wat2wasm, *flags, str(wat_path), "-o", str(wasm_path)],
         check=True,
@@ -257,9 +352,9 @@ def compile_and_validate_wat(wat_path: Path, wasm_path: Path, is_wasm2: bool = F
     wasm_validate = shutil.which("wasm-validate")
     if wasm_validate:
         subprocess.run([wasm_validate, *flags, str(wasm_path)], check=True)
-    violations = scan_wasm2_opcodes(wasm_path) if is_wasm2 else scan_wasm_mvp_opcodes(wasm_path)
+    violations = _scan_workload_opcodes(name, wasm_path)
     if violations:
-        label = "Wasm 2.0" if is_wasm2 else "MVP"
+        label = "Wasm 2.0/3.0" if is_wasm2 else "MVP"
         raise RuntimeError(f"{label} violation(s):\n" + "\n".join(violations))
 
 
@@ -331,19 +426,19 @@ def build_all(out_dir: Path) -> Dict[str, int]:
         wat_path = out_dir / f"{name}.wat"
         wasm_path = out_dir / f"{name}.wasm"
         wat_path.write_text(gen_fn(), encoding="utf-8")
-        compile_and_validate_wat(wat_path, wasm_path, is_wasm2=(name in WASM2_WORKLOADS))
+        compile_and_validate_wat(wat_path, wasm_path, name=name)
         sizes[name] = wasm_path.stat().st_size
     return sizes
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build and verify real-world Wasm 1.0 MVP and Wasm 2.0 workloads"
+        description="Build and verify real-world Wasm 1.0 MVP and Wasm 2.0/3.0 workloads"
     )
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="Verify spec vectors, reproducible rebuild, strict MVP/Wasm2 opcodes, and bit-exact runtime outputs",
+        help="Verify spec vectors, reproducible rebuild, strict MVP/Wasm2/3 opcodes, and bit-exact runtime outputs",
     )
     parser.add_argument("--dtvm", default=None, help="Path to dtvm binary for --verify")
     parser.add_argument("--wasmtime", default=None, help="Optional path to wasmtime binary for --verify")
@@ -370,7 +465,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     verify_spec_vectors()
     print(
         "spec vectors: PASS (SHA-256, Keccak-256, BLAKE3, u256 CIOS, LZ4, JSON, "
-        "CRC-16, ChaCha20, fe25519, Wasm2 trunc_sat)"
+        "CRC-16, ChaCha20, fe25519, Wasm2 trunc_sat, signext/ext-const)"
     )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -385,11 +480,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if sha256_file(committed) != sha256_file(rebuilt):
                     raise SystemExit(f"reproducibility mismatch: {committed} differs from regenerated output")
             is_wasm2 = name in WASM2_WORKLOADS
-            violations = (
-                scan_wasm2_opcodes(WORKLOADS_DIR / f"{name}.wasm")
-                if is_wasm2
-                else scan_wasm_mvp_opcodes(WORKLOADS_DIR / f"{name}.wasm")
-            )
+            violations = _scan_workload_opcodes(name, WORKLOADS_DIR / f"{name}.wasm")
             if violations:
                 raise SystemExit("\n".join(violations))
             tier = "wasm2" if is_wasm2 else "mvp"

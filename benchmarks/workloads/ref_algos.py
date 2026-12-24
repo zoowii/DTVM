@@ -22,6 +22,9 @@ arithmetic are derived mathematically from their public specifications:
   - wasm2_bulk_ops: WebAssembly 2.0 bulk-memory (memory.copy overlapping and
     non-overlapping, memory.fill, memory.init, data.drop) and saturating
     float-to-int (i32/i64.trunc_sat_f64_s/u) workload.
+  - wasm2_signext_select: WebAssembly 2.0/3.0 sign-extension
+    (i32.extend8_s, i32.extend16_s, i64.extend32_s), typed-select (0x1c across
+    i32/i64/f32/f64), and extended-const global/data offset workload.
 """
 
 from __future__ import annotations
@@ -1092,6 +1095,51 @@ def ref_wasm2_bulk_ops(iters: int) -> int:
     return (h ^ sat_acc) & MASK64
 
 
+# ---------------------------------------------------------------------------
+# 11. wasm2_signext_select (sign-ext + typed-select 0x1c + extended-const)
+# ---------------------------------------------------------------------------
+
+WASM2_SIGNEXT_DATA_LEN = 64
+WASM2_SIGNEXT_DATA_OFFSET = (256 + 16 * 4) & MASK32  # 320
+WASM2_SIGNEXT_DATA = bytes((i * 53 + 137) & 0xFF for i in range(WASM2_SIGNEXT_DATA_LEN))
+WASM2_SIGNEXT_SEED_I32 = ((0x7FFF0001 * 3) + (0 - 19)) & MASK32
+WASM2_SIGNEXT_SEED_I64 = ((0x100000001 + 42) * 0x9E3779B1) & MASK64
+
+
+def _sext(val: int, bits: int) -> int:
+    val &= (1 << bits) - 1
+    sign = 1 << (bits - 1)
+    return val - (1 << bits) if (val & sign) else val
+
+
+def ref_wasm2_signext_select(iters: int) -> int:
+    acc = (FNV1A_OFFSET ^ WASM2_SIGNEXT_SEED_I64 ^ WASM2_SIGNEXT_SEED_I32) & MASK64
+    words = struct.unpack("<16I", WASM2_SIGNEXT_DATA)
+    for it in range(iters):
+        it_mask = (it * 0x01010101) & MASK32
+        it_31 = (it * 31) & MASK32
+        for idx in range(16):
+            raw = words[idx] ^ it_mask
+            e8 = _sext(raw ^ idx, 8) & MASK32
+            e16 = _sext((raw >> 8) ^ it_31, 16) & MASK32
+            sel_i32 = e8 if ((e8 + idx) & 1) != 0 else e16
+            e32_64 = _sext(sel_i32 ^ WASM2_SIGNEXT_SEED_I32, 32) & MASK64
+            alt_i64 = (_rotl64(e32_64, 13) ^ WASM2_SIGNEXT_SEED_I64) & MASK64
+            sel_i64 = e32_64 if ((idx + it) & 2) == 0 else alt_i64
+            f32_a = (
+                ((sel_i32 ^ 0x80000000) & MASK32)
+                if (idx & 1) != 0
+                else (0x7FC00000 | (idx & 0xFF))
+            )
+            f32_b = (e16 ^ 0x3F800000) & MASK32
+            sel_f32_bits = f32_a if (e8 & 0x80) != 0 else f32_b
+            f64_a = (sel_i64 ^ 0x8000000000000000) & MASK64
+            f64_b = (0xFFF8000000000000 | ((idx * 257 + (it & 0xFF)) & MASK64)) & MASK64
+            sel_f64_bits = f64_a if (sel_f32_bits & 1) != 0 else f64_b
+            acc = ((acc ^ sel_i64 ^ sel_f64_bits ^ sel_f32_bits) * FNV1A_PRIME) & MASK64
+    return acc
+
+
 WORKLOAD_REFS = {
     "sha256": ref_sha256,
     "keccak256": ref_keccak256,
@@ -1103,6 +1151,7 @@ WORKLOAD_REFS = {
     "chacha20_stream": ref_chacha20_stream,
     "fe25519_arith": ref_fe25519_arith,
     "wasm2_bulk_ops": ref_wasm2_bulk_ops,
+    "wasm2_signext_select": ref_wasm2_signext_select,
 }
 
 
@@ -1200,3 +1249,10 @@ def verify_spec_vectors() -> None:
     assert _trunc_sat_f64(0xC3E0000000000000, 64, True) == (1 << 63)
     assert _trunc_sat_f64(0x43E0000000000000, 64, True) == (1 << 63) - 1
     assert _trunc_sat_f64(0xC1E0000000200000, 32, False) == 0
+
+    # Wasm 2.0/3.0 sign-extension & extended-const checks
+    assert (_sext(0x80, 8) & MASK32) == 0xFFFFFF80
+    assert (_sext(0x8000, 16) & MASK32) == 0xFFFF8000
+    assert (_sext(0x80000000, 32) & MASK64) == 0xFFFFFFFF80000000
+    assert WASM2_SIGNEXT_DATA_OFFSET == 320
+    assert WASM2_SIGNEXT_SEED_I32 == 0x7FFCFFF0

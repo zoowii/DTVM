@@ -30,15 +30,17 @@ DTVM, dWasm, and Wasmtime.
 | `chacha20_stream` | RFC 8439 §2.1–2.4 ChaCha20 quarter-round stream cipher | 32-bit ARX `rotl`, register pressure, stream XOR | 4000 | Apache-2.0 clean-room |
 | `fe25519_arith` | RFC 7748 §5 / RFC 8032 §5.1 `GF(2^255 - 19)` 5×51-bit field ops | 32×32→64 limb products, carry chains, reduce | 1000 | Apache-2.0 clean-room |
 | `wasm2_bulk_ops` | WebAssembly 2.0 `bulk-memory` + `trunc_sat` (non-MVP) | `memory.init`/`fill`/`copy` (overlap), `trunc_sat_f64` | 2000 | Apache-2.0 clean-room |
+| `wasm2_signext_select` | WebAssembly 2.0/3.0 `sign-extension` + `typed-select` + `extended-const` (non-MVP) | `i32.extend8_s`/`16_s`, `i64.extend32_s`, `select (result T)`, ext-const global/data | 8000 | Apache-2.0 clean-room |
 
 > **Note**: `coremark_mix` is a clean-room synthetic workload inspired by the
 > three CoreMark categories. It is **not** official EEMBC CoreMark and must not
 > be reported as a CoreMark score.
 >
-> **Note**: All workloads except `wasm2_bulk_ops` are strict Wasm 1.0 MVP
-> (zero `0xFC`/`0xFD`/`0xFE`/`0xC0`–`0xC4` opcodes). `wasm2_bulk_ops`
-> intentionally exercises Wasm 2.0 `0xFC` `bulk-memory` and `trunc_sat` opcodes
-> and is verified with `scan_wasm2_opcodes()` in `build_workloads.py`.
+> **Note**: The 9 MVP workloads contain zero `0xFC`/`0xFD`/`0xFE`/`0xC0`–`0xC4`
+> opcodes. `wasm2_bulk_ops` intentionally exercises Wasm 2.0 `0xFC` `bulk-memory`
+> and `trunc_sat` opcodes, and `wasm2_signext_select` intentionally exercises
+> `0xC0`/`0xC1`/`0xC4` sign-extension, `0x1C` typed-select, and Wasm 3.0
+> `extended-const` global/data offsets (both verified in `build_workloads.py`).
 
 ## Constant Derivation & Verification
 
@@ -67,8 +69,8 @@ python3 benchmarks/workloads/build_workloads.py --verify --dtvm /path/to/dtvm
 ```
 
 The nine MVP workloads are registered in `benchmarks/paper/harness/catalog.json`
-under the `"realworld"` preset, and `wasm2_bulk_ops` plus
-`swap_pool_non_dtvm_O2` are registered under `"wasm2"`
+under the `"realworld"` preset, and `wasm2_bulk_ops`, `wasm2_signext_select`,
+plus `swap_pool_non_dtvm_O2` are registered under `"wasm2"`
 (`fairness: "same-wasm"`, `runtimes: ["dtvm", "wasmtime"]`):
 
 ```sh

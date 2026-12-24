@@ -763,7 +763,10 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(parser.parse_args(["--preset", preset]).preset, preset)
 
         cases = self.select("wasm2", "dev")
-        self.assertEqual([c["id"] for c in cases], ["wasm2_bulk_ops", "swap_pool_non_dtvm_O2"])
+        self.assertEqual(
+            [c["id"] for c in cases],
+            ["wasm2_bulk_ops", "wasm2_signext_select", "swap_pool_non_dtvm_O2"],
+        )
         for case in cases:
             self.assertEqual(case["suite"], "wasm2")
             self.assertEqual(case["fairness"], "same-wasm")
@@ -797,7 +800,7 @@ class HarnessTests(unittest.TestCase):
                     ])
             self.assertEqual(code, 0)
             payload = json.loads((Path(out) / "commands.json").read_text())
-            self.assertEqual(len(payload["commands"]), 2 * 3)
+            self.assertEqual(len(payload["commands"]), 3 * 3)
 
 
 if __name__ == "__main__":
