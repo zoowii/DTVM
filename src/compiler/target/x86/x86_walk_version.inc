@@ -944,7 +944,7 @@ struct WalkVersion {
       HistoryDone,
       PlainTail,
       PlainGroup,
-      WarmGroup,
+      WarmProbe,
       Fold
     };
     static_assert(Fold < Restore, "lookup labels overlap reserved exits");
@@ -1148,25 +1148,26 @@ struct WalkVersion {
         ExitProbe(Miss);
     };
     auto EmitScan = [&] {
-      // The two-root tier can borrow the dead hit cursor until WarmHit.
-      // Measure only the prefix. Never charge the steady pair per node.
+      // The first two probes exit directly in the retained tier.
+      // Later hits may be worth repeating at the same root even
+      // when tracking positions across roots would cost too much.
       Labels[ScanPair] = Code.size();
-      if (Retain)
-        emitRR(Code, 0x66, 0x0f, 0x6f, HitCursor, ShortCost, false);
-      Labels[WarmGroup] = Code.size();
       if (Repeat)
-        for (unsigned I = 0; I < (Retain ? 3u : 4u); ++I)
+        for (unsigned I = 0; I < (Retain ? 2u : 4u); ++I)
           ProbeNode(Done, Done, false);
       if (Retain) {
-        // ShortCost is either 16 or zero. Shifting its low dword by
-        // ten per group drops bit 4 after three groups (nine probes).
-        // A hit or null link exits before charging that group. Once
-        // depth is known, one group suffices on subsequent warm scans.
+        // Borrow the dead hit cursor until WarmHit. ShortCost is
+        // either 16 or zero. Six shifts by five drop bit four after
+        // eight mismatches with non-null successors. Once depth is
+        // known, a single probe reaches the ordinary pair loop.
+        emitRR(Code, 0x66, 0x0f, 0x6f, HitCursor, ShortCost, false);
+        Labels[WarmProbe] = Code.size();
+        ProbeNode(WarmHit, Done, false);
         emitRR(Code, 0x66, 0x0f, 0x72, 6, HitCursor, false);
-        Code.push_back(10);
+        Code.push_back(5);
         Reload(HitCursor, V);
         emitRR(Code, 0, 0, 0x85, V, V, false);
-        JumpBack(WarmGroup, X86::COND_NE);
+        JumpBack(WarmProbe, X86::COND_NE);
         emitRR(Code, 0x66, 0x0f, 0xef, ShortCost, ShortCost, false);
       }
       Labels[Deep] = Code.size();
@@ -1518,6 +1519,11 @@ struct WalkVersion {
       Labels[TryWarmHits] = Code.size();
       CheckWindow(V);
       jump(CheckRoot, X86::COND_B);
+      // A same-root repeat is cheap. Do not pay for four exact
+      // positions on a root switch until a long walk was observed.
+      Reload(ShortCost, V);
+      emitRR(Code, 0, 0, 0x85, V, V, false);
+      jump(PlainProbe, X86::COND_NE);
       Labels[TryColdHits] = Code.size();
       CheckWindow(V, RelearnWindow / 2);
       jump(Learn, X86::COND_B);

@@ -2208,7 +2208,7 @@ TEST(X86CgLowering, ScopeLookupFactsByRootAndField) {
     // counts groups in the dead HitCursor and clears the charge before
     // entering the ordinary pair. No shift belongs in that steady loop.
     const unsigned char Seed[] = {0x66, 0x45, 0x0f, 0x6f, 0xd0};
-    const unsigned char Shift[] = {0x66, 0x41, 0x0f, 0x72, 0xf2, 0x0a};
+    const unsigned char Shift[] = {0x66, 0x41, 0x0f, 0x72, 0xf2, 0x05};
     const unsigned char Clear[] = {0x66, 0x45, 0x0f, 0xef, 0xc0};
     auto *Group =
         std::search(Begin, Finish, std::begin(Shift), std::end(Shift));

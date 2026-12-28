@@ -31,11 +31,12 @@ Use checked short jumps to already emitted targets to keep space for
 optional history within the existing size budget.
 
 A complete miss in one short bucket does not predict the depth of
-other buckets. Count groups of three probes in the dead hit cursor
-register. While the short-walk charge is active, require three groups
-of mismatches with non-null successors to reach the ordinary pair
-loop and clear the charge. Later warm scans need only one group.
-Only a hit in the pair loop can initiate warm position reuse.
+other buckets. Keep the first two warm probes direct. After them,
+let a hit qualify for immediate same-root reuse. Count at most six
+more unsuccessful probes with non-null links in the dead cursor
+register. Reaching a ninth probe clears the short-walk charge.
+At expiry, require this charge to be clear before switching from
+a warm hit to multi-root history. Otherwise continue plain scanning.
 The cold path retains its own depth check. The signal never authorizes
 a memory access, an absence proof or a hit.
 
@@ -45,9 +46,11 @@ Disabling history helped short rotating lookups but hurt long ones.
 Using the depth of complete misses alone also penalized short buckets
 followed by deep hits in other chains. Counting every subsequent
 pair added unnecessary work to long walks in public trace replays.
-The bounded prefix keeps the pair loop unchanged. Test unequal bucket lengths in
-addition to uniform tables. Separate head-heavy traffic, second-node
-hits and same-key queries rotating across logical roots.
+A grouped prefix that bypassed all repeats until deep visits also
+lost useful same-root hits near the end of short chains. Separate
+the two decisions and keep the steady pair free of depth accounting.
+Test unequal bucket lengths, repeated hits near the tail, head-heavy
+traffic, second-node hits and rotating roots separately.
 
 The lowering test checks that depth is applied only with enough dead
 registers. The WAST exercises wrapped cursors, invalid successors that
