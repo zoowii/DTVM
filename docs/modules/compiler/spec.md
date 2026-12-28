@@ -302,9 +302,10 @@ allocation. These rules are disabled for dWasm.
   original policy when the scratch register is unavailable.
 - For a read-only tagged lookup with XMM8 through XMM10 unused, a deep
   hit can prove the first matching logical cursor for one exact query.
-  In a warm scan, peel four probes in the single-root policy or two
-  probes in the two-root policy. Only later hits qualify for reuse
-  on the next identical request. A cached head precedes these probes.
+  In a warm scan, peel four probes in the single-root policy or
+  groups of three in the two-root policy described below. Only later
+  hits qualify for reuse on the next identical request. A cached
+  head precedes these probes.
   During observation require eight failed probes past the head (slot ten
   or later) before a hit can sustain further observation. Shift out one
   16-bit word per probe. In the single-root policy shift out four extra
@@ -325,15 +326,18 @@ allocation. These rules are disabled for dWasm.
   with a nonzero invariant mask, which leaves zero as an empty mask even
   when zero is a real logical root.
 - For this two-root policy the short observation charge applies to
-  complete misses of two through eight nodes until a complete miss
-  visits at least nine nodes or a warm scan demands its ninth probe.
-  For warm scans, use the dead hit cursor as a saturated depth mask.
-  After two initial probes, shift the mask by six bytes for each pair
-  of failed comparisons with non-null successors. The low word
-  survives two shifts and clears on the third. A hit or null link
-  exits before that pair can count. This evidence only affects cost
-  decisions. Never publish a partial walk as a membership proof.
-  Once the charge clears, fill an empty spare slot on a root switch.
+  complete misses of two through eight nodes until a cold miss
+  visits at least nine nodes or a warm scan advances past nine probes.
+  On a warm scan, copy the charge (16 or zero) into the dead hit
+  cursor vector. After each group of three mismatches with non-null
+  successors, shift the low dword left by ten. Bit four falls off
+  after three groups. A hit or null link exits before that group
+  can count. Clear the charge on reaching the ordinary pair loop.
+  Once it is zero, the next warm scan needs only one group before
+  reaching the pair loop. Keep depth accounting out of that loop.
+  This evidence only affects cost decisions. Never publish a partial
+  walk as a membership proof. Once the charge clears, fill an empty
+  spare slot on a root switch.
   Replacing an occupied spare requires two actual rejections by the
   active proof, each saving at least eight probes beyond the head. Only
   then promote that proof and start observing a new root immediately.
@@ -365,11 +369,9 @@ allocation. These rules are disabled for dWasm.
 - For the same read-only two-root tier, a deep hit followed by the
   same key at a different root can warrant tracking exact positions.
   Allow this after 32 units during learning or 64 with an established
-  proof. Until then keep the membership policy. At expiry, switch on
-  a warm hit only if the short observation charge has cleared.
-  Otherwise enter the ordinary scan after the current prefix.
-  A cold hit qualifies by its own depth. This profitability decision
-  never proves a key present or absent. The switch discards both
+  proof. Until then keep the membership policy. A warm hit can
+  qualify only in the pair loop after the short observation charge
+  has cleared. A cold hit qualifies by its own depth. The switch discards both
   proofs and starts with empty cursor lanes. Retain the last four
   requests in parallel root, key and cursor vectors. Match both i32s
   exactly. Zero cursors always require scanning, even for a valid slot

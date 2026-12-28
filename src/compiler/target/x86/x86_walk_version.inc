@@ -243,7 +243,7 @@ struct WalkVersion {
   SmallVector<char, 768> Code;
   SmallVector<std::pair<unsigned, unsigned>, 16> Jumps;
   // Internal lookup labels are independent of the maximum guest CFG span.
-  static constexpr unsigned Restore = Limit + 10, Slow = Restore + 1;
+  static constexpr unsigned Restore = Limit + 11, Slow = Restore + 1;
   static constexpr unsigned MaxCodeBytes = 1536;
   static constexpr unsigned RelearnWindow = 64;
   unsigned Labels[Slow + 1]{};
@@ -944,6 +944,7 @@ struct WalkVersion {
       HistoryDone,
       PlainTail,
       PlainGroup,
+      WarmGroup,
       Fold
     };
     static_assert(Fold < Restore, "lookup labels overlap reserved exits");
@@ -1147,31 +1148,32 @@ struct WalkVersion {
         ExitProbe(Miss);
     };
     auto EmitScan = [&] {
-      // Only the two-root tier measures warm scans. HitCursor is dead
-      // until WarmHit saves the matching cursor. Never borrow the
-      // depth of a different root to decide that all walks are short.
+      // The two-root tier can borrow the dead hit cursor until WarmHit.
+      // Measure only the prefix. Never charge the steady pair per node.
       Labels[ScanPair] = Code.size();
       if (Retain)
-        emitRR(Code, 0x66, 0x0f, 0x76, HitCursor, HitCursor, false);
+        emitRR(Code, 0x66, 0x0f, 0x6f, HitCursor, ShortCost, false);
+      Labels[WarmGroup] = Code.size();
       if (Repeat)
-        for (unsigned I = 0; I < (Retain ? 2u : 4u); ++I)
+        for (unsigned I = 0; I < (Retain ? 3u : 4u); ++I)
           ProbeNode(Done, Done, false);
+      if (Retain) {
+        // ShortCost is either 16 or zero. Shifting its low dword by
+        // ten per group drops bit 4 after three groups (nine probes).
+        // A hit or null link exits before charging that group. Once
+        // depth is known, one group suffices on subsequent warm scans.
+        emitRR(Code, 0x66, 0x0f, 0x72, 6, HitCursor, false);
+        Code.push_back(10);
+        Reload(HitCursor, V);
+        emitRR(Code, 0, 0, 0x85, V, V, false);
+        JumpBack(WarmGroup, X86::COND_NE);
+        emitRR(Code, 0x66, 0x0f, 0xef, ShortCost, ShortCost, false);
+      }
       Labels[Deep] = Code.size();
       ProbeNode(Repeat ? WarmHit : Done, Done, false);
-      ProbeNode(Repeat ? WarmHit : Done, Done, !Retain);
-      if (Retain) {
-        // Two initial probes plus three pairs with non-null successors
-        // demand a ninth probe. Shifting six bytes per pair preserves
-        // the low word twice and clears it on the third pair. ShortCost
-        // only controls profitability, never membership or memory access.
-        emitRR(Code, 0x66, 0x0f, 0x73, 3, HitCursor, false);
-        Code.push_back(6);
-        emitRR(Code, 0x66, 0x0f, 0xdb, ShortCost, HitCursor, false);
-        JumpBack(Deep);
-      } else {
-        jump(Deep, X86::COND_NE);
-        jump(Done);
-      }
+      ProbeNode(Repeat ? WarmHit : Done, Done, true);
+      JumpBack(Deep, X86::COND_NE);
+      jump(Done);
     };
     emitRR(Code, 0, 0, 0x83, 7, Trips, false);
     Code.push_back(32);
@@ -1516,12 +1518,6 @@ struct WalkVersion {
       Labels[TryWarmHits] = Code.size();
       CheckWindow(V);
       jump(CheckRoot, X86::COND_B);
-      // When neither a complete miss nor a warm scan reached depth,
-      // continue after this prefix with no position history. A cold
-      // repeat already proves sufficient depth on its own.
-      Reload(ShortCost, V);
-      emitRR(Code, 0, 0, 0x85, V, V, false);
-      jump(PlainProbe, X86::COND_NE);
       Labels[TryColdHits] = Code.size();
       CheckWindow(V, RelearnWindow / 2);
       jump(Learn, X86::COND_B);

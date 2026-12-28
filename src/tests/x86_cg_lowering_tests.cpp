@@ -2204,21 +2204,20 @@ TEST(X86CgLowering, ScopeLookupFactsByRootAndField) {
       EXPECT_EQ(Init[-6], 0x0f);
       EXPECT_EQ(Init[-5], 0x84);
     }
-    // The warm scan shifts the depth mask and applies it to ShortCost
-    // only in the two-root tier (psrldq xmm10, 6 and pand xmm8, xmm10).
-    const unsigned char PairDepth[] = {0x66, 0x41, 0x0f, 0x73, 0xda, 0x06,
-                                       0x66, 0x45, 0x0f, 0xdb, 0xc2};
-    EXPECT_EQ(std::search(Begin, Finish, std::begin(PairDepth),
-                          std::end(PairDepth)) != Finish,
-              V == LoadedRoot || V == RootChange);
-    // Both spare admission and warm history admission consult the same
-    // observed depth in ShortCost (movd edx, xmm8 followed by test).
-    const unsigned char Depth[] = {0x66, 0x44, 0x0f, 0x7e, 0xc2, 0x85, 0xd2};
-    if (Init != Finish) {
-      auto *Gate = std::search(Begin, Init, std::begin(Depth), std::end(Depth));
-      EXPECT_NE(Gate, Init);
-      Gate = std::search(Init, Finish, std::begin(Depth), std::end(Depth));
-      EXPECT_NE(Gate, Finish);
+    // Only the retained tier seeds the warm prefix from ShortCost,
+    // counts groups in the dead HitCursor and clears the charge before
+    // entering the ordinary pair. No shift belongs in that steady loop.
+    const unsigned char Seed[] = {0x66, 0x45, 0x0f, 0x6f, 0xd0};
+    const unsigned char Shift[] = {0x66, 0x41, 0x0f, 0x72, 0xf2, 0x0a};
+    const unsigned char Clear[] = {0x66, 0x45, 0x0f, 0xef, 0xc0};
+    auto *Group =
+        std::search(Begin, Finish, std::begin(Shift), std::end(Shift));
+    EXPECT_EQ(Group != Finish, V == LoadedRoot || V == RootChange);
+    if (Group != Finish) {
+      EXPECT_NE(std::search(Begin, Group, std::begin(Seed), std::end(Seed)),
+                Group);
+      EXPECT_NE(std::search(Group, Finish, std::begin(Clear), std::end(Clear)),
+                Finish);
     }
     // pslldq xmm4, 4 advances the exact cursor history. It must
     // never overwrite live vectors or appear on a mutating walk.

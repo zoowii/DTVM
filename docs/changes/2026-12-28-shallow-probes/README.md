@@ -31,10 +31,11 @@ Use checked short jumps to already emitted targets to keep space for
 optional history within the existing size budget.
 
 A complete miss in one short bucket does not predict the depth of
-other buckets. In the warm scan, peel two probes and track completed
-pairs in the dead hit cursor register. Only a non-null link after
-eight misses can clear the short-walk charge on this path. The warm
-history decision consults this signal after the observation window.
+other buckets. Count groups of three probes in the dead hit cursor
+register. While the short-walk charge is active, require three groups
+of mismatches with non-null successors to reach the ordinary pair
+loop and clear the charge. Later warm scans need only one group.
+Only a hit in the pair loop can initiate warm position reuse.
 The cold path retains its own depth check. The signal never authorizes
 a memory access, an absence proof or a hit.
 
@@ -42,7 +43,9 @@ a memory access, an absence proof or a hit.
 
 Disabling history helped short rotating lookups but hurt long ones.
 Using the depth of complete misses alone also penalized short buckets
-followed by deep hits in other chains. Test unequal bucket lengths in
+followed by deep hits in other chains. Counting every subsequent
+pair added unnecessary work to long walks in public trace replays.
+The bounded prefix keeps the pair loop unchanged. Test unequal bucket lengths in
 addition to uniform tables. Separate head-heavy traffic, second-node
 hits and same-key queries rotating across logical roots.
 
