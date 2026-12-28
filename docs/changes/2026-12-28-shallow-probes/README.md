@@ -1,0 +1,59 @@
+# Change: Share shallow lookup exits
+
+- **Status**: Implemented
+- **Date**: 2026-12-28
+- **Tier**: Light
+
+## Overview
+
+Reduce the work before a shallow hit and the cost of scanning short,
+changing buckets on the existing read-only x86-64 Lazy lookup path.
+
+## Motivation
+
+Learning needs to record a deep observation, while a second-node hit
+immediately discards its partial state. In an expired region, even a
+short unproductive scan can incur avoidable control transfers.
+
+## Impact
+
+Keep the original order of memory access, prefix and latch semantics,
+private register and memory gates and bounded version size. Preserve
+dWasm exclusions and determinism.
+
+## Design
+
+Compare the second key before initializing the running maximum, common
+bits and depth counter. A first or second hit goes straight to the
+original latch. Later shallow hits restore the comparison there.
+On a second mismatch, consume the key once in the existing reduction.
+Use checked short jumps to already emitted targets to keep space for
+optional history within the existing size budget.
+
+A complete miss in one short bucket does not predict the depth of
+other buckets. In the warm scan, peel two probes and track completed
+pairs in the dead hit cursor register. Only a non-null link after
+eight misses can clear the short-walk charge on this path. The warm
+history decision consults this signal after the observation window.
+The cold path retains its own depth check. The signal never authorizes
+a memory access, an absence proof or a hit.
+
+## Alternatives and validation
+
+Disabling history helped short rotating lookups but hurt long ones.
+Using the depth of complete misses alone also penalized short buckets
+followed by deep hits in other chains. Test unequal bucket lengths in
+addition to uniform tables. Separate head-heavy traffic, second-node
+hits and same-key queries rotating across logical roots.
+
+The lowering test checks that depth is applied only with enough dead
+registers. The WAST exercises wrapped cursors, invalid successors that
+must remain unread, demanded traps, and inclusion of the second key
+in both rejection tests. See the [compiler contract](../../modules/compiler/spec.md).
+
+## Checklist
+
+- [x] Measure fixed-depth hits and changing roots separately.
+- [x] Exercise null links, duplicate keys, expiry and demanded traps.
+- [x] Document the selected lowering in the compiler contract.
+- [x] Verify generated code, compile time and application controls.
