@@ -1,4 +1,4 @@
-# Share shallow probe exits within a local code budget
+# Share shallow probe comparisons within a local code budget
 
 - **Status**: Implemented
 - **Date**: 2027-01-02
@@ -6,13 +6,13 @@
 
 ## Overview
 
-Share the later steps of shallow ring scans. Bound specialization by
-the size of the code it adds to the ordinary restart.
+Share the second sentinel test and key-match exits. Bound the empty-first
+path and the complete restart by the discounted trial allowance.
 
 ## Motivation
 
-Short and low-collision searches rarely reach the third word. Separate
-four-word tails can consume code space for the same later probes.
+Repeating a comparison wastes work. Sharing all later steps changed
+branch behavior on sustained misses, so retain the four-word scan.
 
 ## Impact
 

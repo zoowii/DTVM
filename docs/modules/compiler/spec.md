@@ -722,16 +722,15 @@ allocation. These rules are disabled for dWasm.
   first unvisited cursor. When the latch immediately overwrites the
   key without reading it, retain ordinary comparisons through the
   second key test. After two mismatches, continue at the second
-  sentinel test. Prefer empty exits at the next head. A key match
-  there or at its second word switches to a combined key and sentinel
-  exit at each group head. A second occupied mismatch joins the mixed
-  scan before its second cursor step, with one repeat still available.
-  Never reload a consumed word. A collision preserves the full key.
-  Charge the direct and empty-first prefixes together for at most
-  two near conditional branches per request in a build-discounted
-  trial (currently 16 requests, 192 bytes). Cap the entire specialized
-  restart including padding at that allowance plus the ordinary
-  224 bytes. Retry the regular layout on overflow.
+  sentinel test without repeating a load or key comparison. Prefer
+  empty exits through four probes, keeping the second key test first
+  so both paths can join at its sentinel test. On a key match, use
+  a common relay to switch to the combined exit at each group head.
+  A collision preserves the full key. Price the empty-first path and
+  relay at up to two near conditional branches per request in a
+  build-discounted trial (currently 16 requests, 192 bytes). Cap the
+  entire specialized restart including padding at that allowance
+  plus the ordinary 224 bytes. Retry the regular layout on overflow.
   Budget one cache line for the feedback entry block and up to 160
   additional bytes for rings (40 at exit) or 24 for arrays before
   alignment. A cold array scan may compare two four-word groups

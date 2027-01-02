@@ -1368,7 +1368,7 @@ TEST(LazyJitGreedyOndemand, SerialWalkPreservesMixedProbeExits) {
       Request(0, 3, 3);
     Request(40, 9, 40);
     // Enter the empty-first path on a second-word sentinel. Exercise
-    // its handoff on a bound exit and on a wrap to the third word.
+    // a bound exit and a wrap to a third-word match on that path.
     Request(36, 9, 40);
     Request(248, 9, 259);
     Request(1016, 3, 3);

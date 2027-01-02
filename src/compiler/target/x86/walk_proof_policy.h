@@ -44,8 +44,8 @@ struct WalkProofPolicy {
       LoopProofPolicy::positions()
           .maintain(LoopProofPolicy::Action::Build, false)
           .Threshold;
-  static constexpr bool fitsProbeRestart(unsigned Bytes, unsigned PrefixBytes) {
-    return PrefixBytes <= ProbeBranchBytes &&
+  static constexpr bool fitsProbeRestart(unsigned Bytes, unsigned EmptyBytes) {
+    return EmptyBytes <= ProbeBranchBytes &&
            Bytes <= ProbeResumeBytes + ProbeBranchBytes;
   }
   // One out-of-line suffix check and insertion, including high-register

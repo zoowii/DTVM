@@ -2012,7 +2012,7 @@ TEST(X86CgLowering, CrossLoopProofSavedLinks) {
   EXPECT_TRUE(Plan.repaid(UINT32_MAX, 2, false));
 }
 
-TEST(X86CgLowering, ProbeRestartPricesSpecializedPrefixesSeparately) {
+TEST(X86CgLowering, ProbeRestartPricesEmptyPathSeparately) {
   constexpr unsigned Extra = WalkProofPolicy::ProbeBranchBytes;
   constexpr unsigned Total = WalkProofPolicy::ProbeResumeBytes + Extra;
   EXPECT_TRUE(WalkProofPolicy::fitsProbeRestart(Total, Extra));
