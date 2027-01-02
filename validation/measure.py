@@ -10,14 +10,15 @@ def measure(tag,panel,n):
  print("fixture",tag,ref,cost[:8],flush=True)
  rows=[]
  for phase in range(2):
-  paths=['b','a'][::1-2*phase]
+  paths=['a','b'][::1-2*phase]
   for name,p in zip(['main','candidate'],paths):
    Path(p).write_bytes(Path(name).read_bytes());Path(p).chmod(0o755)
-  for i in range(-1,32):
+  for i in range(-1,30):
    row={}
-   for k in [0,1][::1-2*(i%2)]:
-    row[k]=trial(paths[k],'open',file,n,buf,ref)
-   if i>=0:rows.append([row[0],row[1]])
+   offset=(i+phase)%3
+   for k in ([0,1,2]*2)[offset:offset+3][::1-2*(i%2)]:
+    row[k]=trial((paths+['original'])[k],'open',file,n,buf,ref)
+   if i>=0:rows.append([row[0],row[1],row[2]])
  print("PAIR",tag,json.dumps(rows),flush=True)
  ext={}
  for a in ['native','wt51','wmcl','llvm']:
@@ -45,6 +46,6 @@ for k in ['absent','empty','hit','second','third','random']:
  except Exception:traceback.print_exc()
 for name in ['cloud','twitter']:
  for i,(s,m,q) in enumerate(profiles(name+'raw')):
-  for n in [32,1024]:
+  for n in [1024,32]:
    try:measure(name+str(i)+('short' if n==32 else ''),build('open','exact','sparse',m,q,n,3 if name=='cloud' else 0),n)
    except Exception:traceback.print_exc()

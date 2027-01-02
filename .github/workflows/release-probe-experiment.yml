@@ -46,7 +46,12 @@ jobs:
             cmake --build "$b" -j 6 --target dtvm
           done
           cp upstream/build/dtvm validation/main
+          cp build/dtvm validation/original
+          sed -i 's/I == 0 ? Retry : (I == 1 ? Direct : EmptyRun)/I == 1 ? Direct : Retry/' src/compiler/target/x86/x86_walk_version.inc
+          cmake --build build -j 5 --target dtvm
           cp build/dtvm validation/candidate
+          sha256sum validation/original
+          cmp -s validation/original validation/candidate && exit 1 || true
           sha256sum validation/{main,candidate}
       - name: Paired independent process probes and compilation
         shell: bash
@@ -63,5 +68,13 @@ jobs:
         working-directory: validation
         shell: bash
         run: |
+          cd ..
+          python3 validation/materialize.py || {
+            apt-get update -qq && apt-get install -y git-lfs
+            git -c safe.directory="$PWD/upstream" -C upstream lfs pull --include="benchmarks/paper/benchmarks/wapm/**,benchmarks/paper/benchmarks/polybenchc/**"
+            cp -r upstream/benchmarks/paper/benchmarks/{wapm,polybenchc} benchmarks/paper/benchmarks/
+            python3 validation/materialize.py
+          }
+          cd validation
           python3 -u apps.py | tee applications.log
           test "$(grep -c '^APP ' applications.log)" = 50
