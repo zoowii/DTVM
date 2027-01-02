@@ -1567,7 +1567,7 @@ struct WalkVersion {
           }
           const unsigned Resume =
               WalkProofPolicy::ProbeResumeBytes +
-              (FoldExit ? (Arm ? WalkProofPolicy::ProbeBranchBytes : 224u) : 0);
+              (FoldExit ? ((Arm == 2 || Arm == 4) ? 256u : 224u) : 0);
           // Both layouts pay for alignment and a latch with an exit.
           // Charge the body from the first outer read. The enclosing
           // budget still covers all bytes, including this fixed cost.
@@ -1575,12 +1575,12 @@ struct WalkVersion {
                                              Code.size() - Labels[HeadRead],
                                              Code.size() - Labels[EmptyRun]);
           if (Choice && FoldExit)
-            std::fprintf(stderr, "LAYOUT %d %u %u %d %u\n", Arm,
+            std::fprintf(stderr, "LAYOUT %d %u %u %d %u %d\n", Arm,
                          unsigned(Code.size() - Labels[HeadRead]),
                          unsigned(Code.size() - Labels[EmptyRun]),
-                         int((!Arm || Fits) && Code.size() <= Budget + Resume),
-                         Recover);
-          if ((!Arm || Fits) && Code.size() <= Budget + Resume) {
+                         int((Choice || Fits) && Code.size() <= Budget + Resume),
+                         Recover, int(Budget + 448) - int(Code.size()));
+          if ((Choice || Fits) && Code.size() <= Budget + Resume) {
             Budget += Resume;
             Jumps[RetirementEdge].second = FoldExit ? HeadRead : ShortScan;
             break;

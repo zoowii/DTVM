@@ -27,7 +27,7 @@ TEST(LazyJitGreedyOndemand, ProbeExitExperiment) {
   }
   unsetenv("DTVM_PROBE_STUDY");
   for (unsigned Case = 0; Case < 10; ++Case) {
-    for (unsigned Round = 0; Round < 11; ++Round) {
+    for (unsigned Round = 0; Round < 19; ++Round) {
       long long Totals[5] = {};
       for (unsigned B = 0; B < 32; ++B) {
         uint32_t Table[256], Queries[512];
