@@ -944,6 +944,7 @@ struct WalkVersion {
         Direct,
         HeadRead,
         EmptyRun,
+        MixedExit,
         SecondMiss,
         GiveUp,
         Suffix,
@@ -1506,6 +1507,10 @@ struct WalkVersion {
           }
           jump(ColdRead);
           if (FoldExit) {
+            // Use one nearby relay for key matches. Empty and bound
+            // exits stay on the predictable path for a full group.
+            Labels[MixedExit] = Code.size();
+            jump(Retry);
             Labels[EmptyRun] = Code.size();
             if (!Copy(Latch))
               return false;
@@ -1513,18 +1518,25 @@ struct WalkVersion {
             if (!Copy(Outer))
               return false;
             for (unsigned I = 0; I < Plan.Capacity; ++I) {
-              if (!Emit(Load, Code))
-                return false;
-              // HeadRead already loaded the second word. Resume at
-              // its sentinel test without another guest access.
-              if (I == 1)
+              // Direct has already compared the second key. Match its
+              // test order so both paths can share just the sentinel
+              // check and advance without retesting or reloading.
+              if (I == 1) {
+                if (!Copy(Scan))
+                  return false;
+                CommitIfDone(MixedExit);
                 Labels[SecondMiss] = Code.size();
-              if (!Copy(Next))
-                return false;
-              CommitIfDone(EmptyRun);
-              if (!Emit(Cmp, Code))
-                return false;
-              jump(Retry, X86::COND_E);
+                if (!Copy(Next))
+                  return false;
+                CommitIfDone(EmptyRun);
+              } else {
+                if (!Emit(Load, Code) || !Copy(Next))
+                  return false;
+                CommitIfDone(EmptyRun);
+                if (!Emit(Cmp, Code))
+                  return false;
+                CommitIfDone(MixedExit);
+              }
               if (!Copy(Step))
                 return false;
               CommitIfDone(EmptyRun);
@@ -1535,8 +1547,15 @@ struct WalkVersion {
             jump(ProbeAgain);
           }
           const unsigned Resume =
-              WalkProofPolicy::ProbeResumeBytes * (FoldExit ? 2 : 1);
-          if (Code.size() <= Budget + Resume) {
+              WalkProofPolicy::ProbeResumeBytes +
+              (FoldExit ? WalkProofPolicy::ProbeBranchBytes : 0);
+          // Both layouts pay for alignment and a latch with an exit.
+          // Charge the body from the first outer read. The enclosing
+          // budget still covers all bytes, including this fixed cost.
+          const bool Fits = !FoldExit || WalkProofPolicy::fitsProbeRestart(
+                                             Code.size() - Labels[HeadRead],
+                                             Code.size() - Labels[MixedExit]);
+          if (Fits && Code.size() <= Budget + Resume) {
             Budget += Resume;
             Jumps[RetirementEdge].second = FoldExit ? HeadRead : ShortScan;
             break;

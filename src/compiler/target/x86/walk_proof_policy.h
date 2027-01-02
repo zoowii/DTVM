@@ -35,6 +35,19 @@ struct WalkProofPolicy {
   static constexpr unsigned ProbeBytes = 512;
   static constexpr unsigned ProbeHistoryBytes = 768;
   static constexpr unsigned ProbeResumeBytes = 224;
+  // A mixed scan can avoid one conditional branch at each of two
+  // group heads. Price each at the size of a near Jcc, using only the
+  // part of a trial left after charging for construction. This is a
+  // static size allowance, not a claim about observed branch misses.
+  static constexpr unsigned ProbeBranchBytes =
+      2 * 6 *
+      LoopProofPolicy::positions()
+          .maintain(LoopProofPolicy::Action::Build, false)
+          .Threshold;
+  static constexpr bool fitsProbeRestart(unsigned Bytes, unsigned EmptyBytes) {
+    return EmptyBytes <= ProbeBranchBytes &&
+           Bytes <= ProbeResumeBytes + ProbeBranchBytes;
+  }
   // One out-of-line suffix check and insertion, including high-register
   // encodings.
   static constexpr unsigned ProbeSuffixBytes = 200;

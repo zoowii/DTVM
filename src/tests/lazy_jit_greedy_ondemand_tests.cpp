@@ -1353,8 +1353,9 @@ TEST(LazyJitGreedyOndemand, SerialWalkPreservesMixedProbeExits) {
     Store(4 * I, 3);
   Store(32, 9);
   Store(40, 0);
+  Store(1016, 7);
   Store(1020, 7);
-  for (unsigned Depth : {1u, 3u, 4u, 5u, 7u, 8u}) {
+  for (unsigned Depth = 1; Depth <= 8; ++Depth) {
     int Expected = 0;
     unsigned Count = 128;
     auto Request = [&](unsigned Start, unsigned Key, int Result) {
@@ -1366,6 +1367,11 @@ TEST(LazyJitGreedyOndemand, SerialWalkPreservesMixedProbeExits) {
     while (Count > 12)
       Request(0, 3, 3);
     Request(40, 9, 40);
+    // Enter the empty-first path on a second-word sentinel. Exercise
+    // a bound exit and a wrap to a third-word match on that path.
+    Request(36, 9, 40);
+    Request(248, 9, 259);
+    Request(1016, 3, 3);
     Request(32 - 4 * Depth, 9, 41);
     Request(32, 9, 41);
     Request(40, 0, 40);
