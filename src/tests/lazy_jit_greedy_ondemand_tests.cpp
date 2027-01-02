@@ -1336,6 +1336,8 @@ TEST(LazyJitGreedyOndemand, SerialWalkSchedulesProbeTrialsIndependently) {
   EXPECT_EQ(Hint() >> 2, 1 + ((State >> 2) + 15) % 63);
 }
 
+#include "probe_exit_experiment.inc"
+
 TEST(LazyJitGreedyOndemand, SerialWalkPreservesMixedProbeExits) {
   const auto Bytes =
       loadWasmFile(LAZY_WALK_SPEC_DIR "/../linear_probes/linear_probes.2.wasm");

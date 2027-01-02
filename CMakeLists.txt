@@ -48,6 +48,13 @@ option(
 )
 option(ZEN_ENABLE_CPU_EXCEPTION "Enable cpu trap to implement wasm trap" ON)
 option(ZEN_ENABLE_VIRTUAL_STACK "Enable virtual stack(no system stack)" OFF)
+# This isolated experiment needs the guarded serial ring implementation.
+if(ZEN_ENABLE_MULTIPASS_JIT)
+  if(NOT ZEN_ENABLE_EVM AND NOT ZEN_ENABLE_VIRTUAL_STACK)
+    message(STATUS "Probe exit study with hardware bounds checks")
+    set(ZEN_ENABLE_CPU_EXCEPTION ON)
+  endif()
+endif()
 option(ZEN_ENABLE_DUMP_CALL_STACK "Enable exception call stack dump" OFF)
 option(
   ZEN_ENABLE_EVM_GAS_REGISTER
