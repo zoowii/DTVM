@@ -945,6 +945,7 @@ struct WalkVersion {
         HeadRead,
         EmptyRun,
         SecondMiss,
+        SharedTail,
         GiveUp,
         Suffix,
         Renewed,
@@ -1434,8 +1435,8 @@ struct WalkVersion {
           // Do not serialize predictable exits through a conditional move.
           // Keep the original comparisons for first-word exits and
           // second-word hits. Only a collision followed by another
-          // mismatch enters the empty-first path. A later match can
-          // then switch to the combined exit.
+          // mismatch enters the empty-first path. A match there or
+          // a longer collision chain switches to the combined exit.
           if (FoldExit) {
             Labels[Direct] = Code.size();
             if (!Copy(Latch))
@@ -1493,6 +1494,8 @@ struct WalkVersion {
               }
             }
             CommitIfDone();
+            if (FoldExit && I == 1)
+              Labels[SharedTail] = Code.size();
             if (!Copy(Step))
               return false;
             CommitIfDone();
@@ -1512,31 +1515,41 @@ struct WalkVersion {
             jump(End, X86::COND_E);
             if (!Copy(Outer))
               return false;
-            for (unsigned I = 0; I < Plan.Capacity; ++I) {
-              if (!Emit(Load, Code))
-                return false;
-              // HeadRead already loaded the second word. Resume at
-              // its sentinel test without another guest access.
-              if (I == 1)
-                Labels[SecondMiss] = Code.size();
-              if (!Copy(Next))
-                return false;
-              CommitIfDone(EmptyRun);
-              if (!Emit(Cmp, Code))
-                return false;
-              jump(Retry, X86::COND_E);
-              if (!Copy(Step))
-                return false;
-              CommitIfDone(EmptyRun);
-            }
-            // Exactly one group remains before ColdRead. Continue at
-            // the unvisited cursor with a cleared repeat flag.
-            Op(0xef, Tmp, Tmp);
-            jump(ProbeAgain);
+            // Predict an empty head. The second word uses the same
+            // key-first comparison as Direct, so both paths can join
+            // at its sentinel test without repeating the comparison.
+            if (!Emit(Load, Code) || !Copy(Next))
+              return false;
+            CommitIfDone(EmptyRun);
+            if (!Emit(Cmp, Code))
+              return false;
+            jump(Retry, X86::COND_E);
+            if (!Copy(Step))
+              return false;
+            CommitIfDone(EmptyRun);
+            if (!Copy(Scan))
+              return false;
+            jump(Retry, X86::COND_E);
+            Labels[SecondMiss] = Code.size();
+            if (!Copy(Next))
+              return false;
+            CommitIfDone(EmptyRun);
+            // Two words consumed. Enter before the second step, with
+            // the same one-group repeat allowance as the mixed path.
+            Op(0x76, Tmp, Tmp);
+            jump(SharedTail);
           }
           const unsigned Resume =
-              WalkProofPolicy::ProbeResumeBytes * (FoldExit ? 2 : 1);
-          if (Code.size() <= Budget + Resume) {
+              WalkProofPolicy::ProbeResumeBytes +
+              (FoldExit ? WalkProofPolicy::ProbeBranchBytes : 0);
+          // Charge the two specialized prefixes separately. Unused
+          // history space cannot buy a larger scalar specialization.
+          const bool Fits =
+              !FoldExit || WalkProofPolicy::fitsProbeRestart(
+                               Code.size() - OriginalSize,
+                               (Labels[Retry] - Labels[Direct]) +
+                                   (Code.size() - Labels[EmptyRun]));
+          if (Fits && Code.size() <= Budget + Resume) {
             Budget += Resume;
             Jumps[RetirementEdge].second = FoldExit ? HeadRead : ShortScan;
             break;

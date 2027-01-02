@@ -2012,6 +2012,14 @@ TEST(X86CgLowering, CrossLoopProofSavedLinks) {
   EXPECT_TRUE(Plan.repaid(UINT32_MAX, 2, false));
 }
 
+TEST(X86CgLowering, ProbeRestartPricesSpecializedPrefixesSeparately) {
+  constexpr unsigned Extra = WalkProofPolicy::ProbeBranchBytes;
+  constexpr unsigned Total = WalkProofPolicy::ProbeResumeBytes + Extra;
+  EXPECT_TRUE(WalkProofPolicy::fitsProbeRestart(Total, Extra));
+  EXPECT_FALSE(WalkProofPolicy::fitsProbeRestart(Total + 1, Extra - 1));
+  EXPECT_FALSE(WalkProofPolicy::fitsProbeRestart(Total - 1, Extra + 1));
+}
+
 TEST(X86CgLowering, LoopProofMaintenancePrices) {
   using Action = LoopProofPolicy::Action;
   constexpr auto S = LoopProofPolicy::summaries();
