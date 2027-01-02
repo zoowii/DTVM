@@ -721,13 +721,15 @@ allocation. These rules are disabled for dWasm.
   before switching to cold probes. The second group continues at the
   first unvisited cursor. When the latch immediately overwrites the
   key without reading it, retain ordinary comparisons through the
-  second key test. After two mismatches, continue at the second
-  sentinel test without repeating a load or key comparison. Prefer
-  empty exits through four probes, keeping the second key test first
-  so both paths can join at its sentinel test. On a key match, use
-  a common relay to switch to the combined exit at each group head.
-  A collision preserves the full key. Price the empty-first path and
-  relay at up to two near conditional branches per request in a
+  second key test. After two mismatches, resume at the second
+  sentinel test with the loaded word. Allow a repeated key comparison
+  at this handoff to keep all four slots sentinel-first on misses.
+  A hit at the first slot selects the combined group-head exit.
+  A second-slot hit selects direct comparisons, saving a sentinel
+  test if repeated. Deeper hits keep the empty-first path to avoid
+  paying for another handoff. Use the same near conditional branch
+  width for each decision. Price the empty-first path at up to two
+  near conditional branches per request in a
   build-discounted trial (currently 16 requests, 192 bytes). Cap the
   specialized body from its first outer read at that allowance plus
   the ordinary 224 bytes. Both layouts require leading alignment and

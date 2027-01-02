@@ -944,7 +944,6 @@ struct WalkVersion {
         Direct,
         HeadRead,
         EmptyRun,
-        MixedExit,
         SecondMiss,
         GiveUp,
         Suffix,
@@ -1435,8 +1434,8 @@ struct WalkVersion {
           // Do not serialize predictable exits through a conditional move.
           // Keep the original comparisons for first-word exits and
           // second-word hits. Only a collision followed by another
-          // mismatch enters the empty-first path. A later match can
-          // then switch to the combined exit.
+          // mismatch enters the empty-first path. Later hits select
+          // a restart by the depth at which they occurred.
           if (FoldExit) {
             Labels[Direct] = Code.size();
             if (!Copy(Latch))
@@ -1507,10 +1506,6 @@ struct WalkVersion {
           }
           jump(ColdRead);
           if (FoldExit) {
-            // Use one nearby relay for key matches. Empty and bound
-            // exits stay on the predictable path for a full group.
-            Labels[MixedExit] = Code.size();
-            jump(Retry);
             Labels[EmptyRun] = Code.size();
             if (!Copy(Latch))
               return false;
@@ -1518,25 +1513,26 @@ struct WalkVersion {
             if (!Copy(Outer))
               return false;
             for (unsigned I = 0; I < Plan.Capacity; ++I) {
-              // Direct has already compared the second key. Match its
-              // test order so both paths can share just the sentinel
-              // check and advance without retesting or reloading.
-              if (I == 1) {
-                if (!Copy(Scan))
-                  return false;
-                CommitIfDone(MixedExit);
+              if (!Emit(Load, Code))
+                return false;
+              // HeadRead already loaded the second word. Resume at
+              // its sentinel test without another guest access.
+              if (I == 1)
                 Labels[SecondMiss] = Code.size();
-                if (!Copy(Next))
-                  return false;
-                CommitIfDone(EmptyRun);
-              } else {
-                if (!Emit(Load, Code) || !Copy(Next))
-                  return false;
-                CommitIfDone(EmptyRun);
-                if (!Emit(Cmp, Code))
-                  return false;
-                CommitIfDone(MixedExit);
-              }
+              if (!Copy(Next))
+                return false;
+              CommitIfDone(EmptyRun);
+              if (!Emit(Cmp, Code))
+                return false;
+              // Only a head hit provides evidence for combining key
+              // and sentinel at the group head. A second-slot hit
+              // saves one test on Direct. Deeper hits would pay for
+              // another handoff there, so stay empty-first. Keep the
+              // same near branch on every edge to isolate the choice
+              // of successor from the layout of the miss path.
+              const unsigned Hit =
+                  I == 0 ? Retry : (I == 1 ? Direct : EmptyRun);
+              jump(Hit, X86::COND_E);
               if (!Copy(Step))
                 return false;
               CommitIfDone(EmptyRun);
@@ -1554,7 +1550,7 @@ struct WalkVersion {
           // budget still covers all bytes, including this fixed cost.
           const bool Fits = !FoldExit || WalkProofPolicy::fitsProbeRestart(
                                              Code.size() - Labels[HeadRead],
-                                             Code.size() - Labels[MixedExit]);
+                                             Code.size() - Labels[EmptyRun]);
           if (Fits && Code.size() <= Budget + Resume) {
             Budget += Resume;
             Jumps[RetirementEdge].second = FoldExit ? HeadRead : ShortScan;

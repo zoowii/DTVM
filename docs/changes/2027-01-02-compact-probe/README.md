@@ -6,13 +6,14 @@
 
 ## Overview
 
-Share the second sentinel test and key-match exits. Bound the empty-first
+Route key matches by observed depth. Bound the empty-first
 path and the restart body by the discounted trial allowance.
 
 ## Motivation
 
-Repeating a comparison wastes work. Sharing all later steps changed
-branch behavior on sustained misses, so retain the four-word scan.
+A second-word match can save a sentinel test on the next direct scan.
+Deeper matches would have to switch back. Keep the four-word miss path
+in its original order, including its fixed-width key branches.
 
 ## Impact
 

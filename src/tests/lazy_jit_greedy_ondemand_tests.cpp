@@ -1364,12 +1364,20 @@ TEST(LazyJitGreedyOndemand, SerialWalkPreservesMixedProbeExits) {
       Expected += Result;
       --Count;
     };
-    while (Count > 12)
+    while (Count > 18)
       Request(0, 3, 3);
     Request(40, 9, 40);
     // Enter the empty-first path on a second-word sentinel. Exercise
     // a bound exit and a wrap to a third-word match on that path.
     Request(36, 9, 40);
+    // A four-word miss must survive a deep hit, a second-word
+    // hit, a direct retry and another switch back to misses.
+    Request(28, 7, 40);
+    Request(24, 9, 41);
+    Request(28, 7, 40);
+    Request(28, 9, 41);
+    Request(28, 9, 41);
+    Request(28, 7, 40);
     Request(248, 9, 259);
     Request(1016, 3, 3);
     Request(32 - 4 * Depth, 9, 41);
