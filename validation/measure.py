@@ -10,10 +10,10 @@ def measure(tag,panel,n):
  print("fixture",tag,ref,cost[:8],flush=True)
  rows=[]
  for phase in range(2):
-  paths=['a','b'][::1-2*phase]
+  paths=['b','a'][::1-2*phase]
   for name,p in zip(['main','candidate'],paths):
    Path(p).write_bytes(Path(name).read_bytes());Path(p).chmod(0o755)
-  for i in range(-1,24):
+  for i in range(-1,32):
    row={}
    for k in [0,1][::1-2*(i%2)]:
     row[k]=trial(paths[k],'open',file,n,buf,ref)
@@ -45,6 +45,6 @@ for k in ['absent','empty','hit','second','third','random']:
  except Exception:traceback.print_exc()
 for name in ['cloud','twitter']:
  for i,(s,m,q) in enumerate(profiles(name+'raw')):
-  for n in [1024,32]:
+  for n in [32,1024]:
    try:measure(name+str(i)+('short' if n==32 else ''),build('open','exact','sparse',m,q,n,3 if name=='cloud' else 0),n)
    except Exception:traceback.print_exc()

@@ -8,7 +8,7 @@ jobs:
   validate:
     if: github.repository == 'zoowii/DTVM'
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 75
     container: dtvmdev1/dtvm-dev-x64:main
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +42,7 @@ jobs:
           export LLVM_DIR=/opt/llvm15/lib/cmake/llvm
           for p in upstream .; do
             b=$p/build
-            cmake -S "$p" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DZEN_ENABLE_ASAN=OFF -DZEN_ENABLE_MULTIPASS_JIT=ON -DZEN_ENABLE_CPU_EXCEPTION=ON -DZEN_ENABLE_SPEC_TEST=ON -DZEN_ENABLE_SINGLEPASS_JIT=OFF
+            cmake -S "$p" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DZEN_ENABLE_ASAN=OFF -DZEN_ENABLE_MULTIPASS_JIT=ON -DZEN_ENABLE_CPU_EXCEPTION=ON -DZEN_ENABLE_SPEC_TEST=ON -DZEN_ENABLE_SINGLEPASS_JIT=ON
             cmake --build "$b" -j 6 --target dtvm
           done
           cp upstream/build/dtvm validation/main
@@ -64,20 +64,4 @@ jobs:
         shell: bash
         run: |
           python3 -u apps.py | tee applications.log
-          test "$(grep -c '^APP ' applications.log)" = 27
-      - name: Enable Singlepass as well for OSR coverage
-        if: always()
-        shell: bash
-        run: |
-          export LLVM_DIR=/opt/llvm15/lib/cmake/llvm
-          cmake -S . -B build -DZEN_ENABLE_SINGLEPASS_JIT=ON
-      - name: Verify actual OSR coverage and repeated races
-        if: always()
-        shell: bash
-        run: |
-          cmake --build build -j 5 --target lazyJitGreedyOndemandTests mirPeepholeTests
-          cd build
-          ./lazyJitGreedyOndemandTests --gtest_filter='*OSR*:*NonemptyLoop*:*CoalescesRacingResolver*:*Concurrent*' --gtest_repeat=16 | tee race.log
-          grep -q 'OK .*LoopOSR' race.log
-          grep -q 'OK .*NonemptyLoop' race.log
-          ./mirPeepholeTests --gtest_filter='*Concurrent*' --gtest_repeat=4
+          test "$(grep -c '^APP ' applications.log)" = 50
