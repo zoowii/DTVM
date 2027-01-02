@@ -1364,7 +1364,7 @@ TEST(LazyJitGreedyOndemand, SerialWalkPreservesMixedProbeExits) {
       Expected += Result;
       --Count;
     };
-    while (Count > 24)
+    while (Count > 28)
       Request(0, 3, 3);
     Request(40, 9, 40);
     // Enter the empty-first path on a second-word sentinel. Exercise
@@ -1378,6 +1378,12 @@ TEST(LazyJitGreedyOndemand, SerialWalkPreservesMixedProbeExits) {
     Request(32, 9, 41);
     Request(36, 9, 40);
     Request(252, 9, 259);
+    // Repeated third-slot matches must keep the original key live
+    // across both collisions, including after a second-slot miss.
+    Request(24, 9, 41);
+    Request(24, 9, 41);
+    Request(36, 9, 40);
+    Request(24, 9, 41);
     // A four-word miss must survive a deep hit, a second-word
     // hit, a direct retry and another switch back to misses.
     Request(28, 7, 40);

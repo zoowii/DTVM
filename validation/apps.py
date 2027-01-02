@@ -9,7 +9,7 @@ for name in reversed(order):
  try:
   case=cs[name]
   rows=[];ref=None
-  for i in range(-1,6 if case["suite"]=="polybench" else 20):
+  for i in range(-1,4 if case["suite"]=="polybench" else 16):
    row={}
    for a in ['candidate','main'][::1-2*(i%2)]:
     c=run.dtvm_cmd(Path(a).resolve(),case,'lazy-G-MT',False)

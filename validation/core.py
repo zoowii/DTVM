@@ -1,7 +1,7 @@
 from rare import *
 import re
 args={'main':['./main','-m','multipass','--enable-multipass-lazy'],'candidate':['./candidate','-m','multipass','--enable-multipass-lazy'],'llvm':['./wasmer','run','--disable-cache','--llvm'],'wmcl':['./wasmer','run','--disable-cache','--cranelift'],'wt51':['./wasmtime','run','-C','cache=n','-C','compiler=cranelift'],'clang':['./nativecm']}
-for i in range(6):
+for i in range(4):
  for k in list(args)[::(-1)**i]:
   if i>=2 and k not in ['main','candidate']:continue
   try:

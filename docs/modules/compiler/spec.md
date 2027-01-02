@@ -726,8 +726,8 @@ allocation. These rules are disabled for dWasm.
   at this handoff to keep all four slots sentinel-first on misses.
   A hit at the first slot selects the combined group-head exit.
   A second-slot hit selects direct comparisons, saving a sentinel
-  test if repeated. Deeper hits keep the empty-first path to avoid
-  paying for another handoff. Use the same near conditional branch
+  test if repeated. Deeper hits select the combined group head so
+  repeated collisions can share its exit test. Use a near branch
   width for each decision. A sentinel in the second slot of a mixed
   group selects the empty-first latch when the existing short branch
   can reach it. Otherwise keep the mixed latch. This rule applies to

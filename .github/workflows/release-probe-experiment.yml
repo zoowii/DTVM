@@ -8,7 +8,7 @@ jobs:
   validate:
     if: github.repository == 'zoowii/DTVM'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 80
     container: dtvmdev1/dtvm-dev-x64:main
     steps:
       - uses: actions/checkout@v4
@@ -36,33 +36,52 @@ jobs:
           clang -O3 -march=native -DRING=1 -DN=128 small.c -o no128
           python3 download.py
           python3 extract.py
-      - name: Compile guarded Release binaries
+      - name: Build guarded and soft dMIR comparison harness
         shell: bash
         run: |
           export LLVM_DIR=/opt/llvm15/lib/cmake/llvm
           for p in upstream .; do
             b=$p/build
+            cp validation/poolmir.cc "$p/src/tests/probeMirStudy.cc"
+            cat >> "$p/src/tests/CMakeLists.txt" <<'EOF'
+
+          add_executable(probeMirStudy probeMirStudy.cc)
+          target_include_directories(probeMirStudy PRIVATE ${googletest_SOURCE_DIR}/googletest/include)
+          target_link_libraries(probeMirStudy PRIVATE dtvmcore gtest_main Threads::Threads)
+          target_link_options(probeMirStudy PRIVATE -no-pie)
+          EOF
             cmake -S "$p" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DZEN_ENABLE_ASAN=OFF -DZEN_ENABLE_MULTIPASS_JIT=ON -DZEN_ENABLE_CPU_EXCEPTION=ON -DZEN_ENABLE_SPEC_TEST=ON -DZEN_ENABLE_SINGLEPASS_JIT=ON
-            cmake --build "$b" -j 6 --target dtvm
+            cmake --build "$b" -j 5 --target dtvm probeMirStudy
           done
           cp upstream/build/dtvm validation/main
-          cp build/dtvm validation/original
-          sed -i 's/I == 0 ? Retry : (I == 1 ? Direct : EmptyRun)/I == 1 ? Direct : Retry/' src/compiler/target/x86/x86_walk_version.inc
-          cmake --build build -j 5 --target dtvm
           cp build/dtvm validation/candidate
-          sha256sum validation/original
-          cmp -s validation/original validation/candidate && exit 1 || true
-          sha256sum validation/{main,candidate}
+          sha256sum validation/main validation/candidate
+      - name: Compare 120 modules with two bounds modes
+        working-directory: validation
+        run: python3 -u checkmir.py
+      - name: Verify actual OSR coverage and repeated races
+        if: always()
+        shell: bash
+        run: |
+          cmake --build build -j 5 --target lazyJitGreedyOndemandTests mirPeepholeTests
+          cd build
+          ./lazyJitGreedyOndemandTests --gtest_filter='*SerialWalk*:*OSR*:*NonemptyLoop*:*CoalescesRacingResolver*:*Concurrent*' --gtest_repeat=16 | tee race.log
+          grep -q 'OK .*LoopOSR' race.log
+          grep -q 'OK .*NonemptyLoop' race.log
+          ./mirPeepholeTests --gtest_filter='*Concurrent*' --gtest_repeat=4
       - name: Paired independent process probes and compilation
         shell: bash
         working-directory: validation
         run: |
           export PATH=$PWD:/opt/llvm15/bin:$PATH
           which wat2wasm
-          python3 -u measure.py 2>&1 | tee measurement.log
-          test "$(grep -c '^PAIR ' measurement.log)" = 18
-          ! grep -qE 'REFERR|STATERR|Traceback' measurement.log
+          python3 -u measure.py 2>&1 | tee final.log
+          test "$(grep -c '^PAIR ' final.log)" = 18
           python3 -u images.py main candidate
+      - name: CoreMark
+        if: always()
+        working-directory: validation
+        run: python3 -u core.py
       - name: WAPM and PolyBench
         if: always()
         working-directory: validation

@@ -1535,15 +1535,10 @@ struct WalkVersion {
               CommitIfDone(EmptyRun);
               if (!Emit(Cmp, Code))
                 return false;
-              // Only a head hit provides evidence for combining key
-              // and sentinel at the group head. A second-slot hit
-              // saves one test on Direct. Deeper hits would pay for
-              // another handoff there, so stay empty-first. Keep the
-              // same near branch on every edge to isolate the choice
-              // of successor from the layout of the miss path.
-              const unsigned Hit =
-                  I == 0 ? Retry : (I == 1 ? Direct : EmptyRun);
-              jump(Hit, X86::COND_E);
+              // A second-slot match can save one sentinel test on the
+              // next direct scan. Keep the combined group head for all
+              // other hits, including repeated third-slot matches.
+              jump(I == 1 ? Direct : Retry, X86::COND_E);
               if (!Copy(Step))
                 return false;
               CommitIfDone(EmptyRun);

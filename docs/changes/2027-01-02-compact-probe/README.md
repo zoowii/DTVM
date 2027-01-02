@@ -13,7 +13,8 @@ Keep the original restart budget and branch widths.
 ## Motivation
 
 A second-word match can save a sentinel test on the next direct scan.
-Deeper matches would have to switch back. Keep the four-word miss path
+Deeper matches return to the mixed scan so repeated hits can use
+its combined group head. Keep the four-word miss path
 in its original order, including its fixed-width key branches. An overflow
 into the second group can enter the mixed scan without a head hit. A
 later sentinel provides an opportunity to leave that scan.
@@ -28,4 +29,5 @@ access order, independent sampling, feedback lifetime and dWasm behavior.
 - [x] Compare branch alternatives on sparse and mixed scans.
 - [x] Test guards, scalar handoff and code limits.
 - [x] Check outputs against the scalar reference in guarded replay tests.
-- [ ] Repeat the full release benchmark and dMIR comparison.
+- [x] Compare normalized dMIR under both bounds configurations.
+- [x] Measure repeated third-slot hits in Release.
