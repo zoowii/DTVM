@@ -27,7 +27,7 @@ TEST(LazyJitGreedyOndemand, ProbeAddressExperiment) {
   }
   unsetenv("DTVM_PROBE_STUDY");
   for (unsigned Case = 0; Case < 10; ++Case) {
-    for (unsigned Round = 0; Round < 15; ++Round) {
+    for (unsigned Round = 0; Round < 21; ++Round) {
       long long Totals[5] = {};
       for (unsigned B = 0; B < 8; ++B) {
         uint32_t Tab[256] = {}, Data[2048] = {};
@@ -65,7 +65,7 @@ TEST(LazyJitGreedyOndemand, ProbeAddressExperiment) {
         for (unsigned I = 0; I < 512; ++I)
           Ref = 33 * Ref + Sum;
         for (unsigned J = 0; J < 5; ++J) {
-          unsigned A = (J + Round + B) % 5;
+          unsigned A = (4 - J + Round + B) % 5;
           auto &M = Mods[A];
           auto *Mem = M.Inst->getDefaultMemoryInst().MemBase;
           std::memcpy(Mem, Tab, sizeof(Tab));

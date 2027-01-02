@@ -1409,8 +1409,6 @@ struct WalkVersion {
         const auto OriginalSize = Code.size();
         const auto OriginalEdges = Jumps.size();
         const bool Paired = Feedback && RingGroups;
-        const char *Choice = std::getenv("DTVM_PROBE_STUDY");
-        int Arm = Choice ? Choice[0] - '0' : 1;
         // A 32-bit latch definition kills the entire key register.
         // If it also ignores its incoming value, fold key and sentinel
         // into one branch without saving or restoring any scratch.
@@ -1433,7 +1431,6 @@ struct WalkVersion {
             } else
               jump(Target, X86::COND_E);
           };
-          unsigned EmptyAgain = 0, Recover = 0;
           // Do not serialize predictable exits through a conditional move.
           // Keep the original comparisons for first-word exits and
           // second-word hits. Only a collision followed by another
@@ -1457,8 +1454,6 @@ struct WalkVersion {
             if (!Copy(Scan))
               return false;
             CommitIfDone(Direct);
-            if (Arm == 2 || Arm == 4)
-              Op(0x76, Tmp, Tmp);
             jump(SecondMiss);
           }
           Labels[Retry] = Code.size();
@@ -1478,6 +1473,10 @@ struct WalkVersion {
             Op(0x76, Tmp, Tmp);
             Labels[ProbeAgain] = Code.size();
           }
+          const char *Study = std::getenv("DTVM_PROBE_STUDY");
+          const int Case = Study ? Study[0] - '0' : 1;
+          const bool Reference = Case == 0 || Case == 4;
+          unsigned SecondEmptyEnd = 0;
           for (unsigned I = 0;
                I < (Paired ? Plan.Capacity : Plan.resumeDepth()); ++I) {
             if (FoldExit && I == 0) {
@@ -1497,10 +1496,12 @@ struct WalkVersion {
                   return false;
               }
             }
-            const auto EdgeStart = Code.size();
+            const auto ExitStart = Code.size();
             CommitIfDone();
-            if (FoldExit && I == 1 && Sentinel && Code.size() == EdgeStart + 2)
-              Recover = Code.size();
+            // The folded head cannot distinguish a hit from a sentinel.
+            // The next slot can. Remember only its short sentinel edge.
+            if (FoldExit && Sentinel && I == 1 && Code.size() == ExitStart + 2)
+              SecondEmptyEnd = Code.size();
             if (!Copy(Step))
               return false;
             CommitIfDone();
@@ -1515,16 +1516,21 @@ struct WalkVersion {
           jump(ColdRead);
           if (FoldExit) {
             Labels[EmptyRun] = Code.size();
-            if (Recover && Arm >= 3 && Code.size() - Recover <= 127)
-              Code[Recover - 1] = char(Code.size() - Recover);
+            // A second-slot miss ends a mixed run, including one entered
+            // by overflowing the first group. Retarget the existing short
+            // JE only if the new latch fits. Otherwise keep Retry.
+            if (Study)
+              std::fprintf(stderr, "EDGE %d %u %u %u\n", Case, SecondEmptyEnd,
+                           unsigned(Code.size()), unsigned(Code.size() - SecondEmptyEnd));
+            if (!Reference && Case != 2) {
+              if (SecondEmptyEnd && Code.size() - SecondEmptyEnd <= 127)
+                Code[SecondEmptyEnd - 1] = char(Code.size() - SecondEmptyEnd);
+            }
             if (!Copy(Latch))
               return false;
             jump(End, X86::COND_E);
             if (!Copy(Outer))
               return false;
-            if (Arm == 2 || Arm == 4)
-              Op(0x76, Tmp, Tmp);
-            EmptyAgain = Code.size();
             for (unsigned I = 0; I < Plan.Capacity; ++I) {
               if (!Emit(Load, Code))
                 return false;
@@ -1545,42 +1551,24 @@ struct WalkVersion {
               // of successor from the layout of the miss path.
               const unsigned Hit =
                   I == 0 ? Retry : (I == 1 ? Direct : EmptyRun);
-              jump(Arm == 0 ? unsigned(Retry) : Hit, X86::COND_E);
+              jump(Reference ? unsigned(Retry) : Hit, X86::COND_E);
               if (!Copy(Step))
                 return false;
               CommitIfDone(EmptyRun);
             }
             // Exactly one group remains before ColdRead. Continue at
             // the unvisited cursor with a cleared repeat flag.
-            if (Arm == 2 || Arm == 4) {
-              Op(0xd7, V, Tmp);
-              Op(0xef, Tmp, Tmp);
-              emitRR(Code, 0, 0, 0x85, V, V, false);
-              Code.push_back(0x0f);
-              Code.push_back(char(0x85));
-              appendU32LE(Code, EmptyAgain - unsigned(Code.size()) - 4);
-              jump(ColdRead);
-            } else {
-              Op(0xef, Tmp, Tmp);
-              jump(ProbeAgain);
-            }
+            Op(0xef, Tmp, Tmp);
+            jump(ProbeAgain);
           }
           const unsigned Resume =
-              WalkProofPolicy::ProbeResumeBytes +
-              (FoldExit ? ((Arm == 2 || Arm == 4) ? 256u : 224u) : 0);
-          // Both layouts pay for alignment and a latch with an exit.
-          // Charge the body from the first outer read. The enclosing
-          // budget still covers all bytes, including this fixed cost.
-          const bool Fits = !FoldExit || WalkProofPolicy::fitsProbeRestart(
-                                             Code.size() - Labels[HeadRead],
-                                             Code.size() - Labels[EmptyRun]);
-          if (Choice && FoldExit)
-            std::fprintf(stderr, "LAYOUT %d %u %u %d %u %d\n", Arm,
+              WalkProofPolicy::ProbeResumeBytes * (FoldExit ? 2 : 1);
+          if (FoldExit && Study)
+            std::fprintf(stderr, "SIZE %d %u %u %u\n", Case,
                          unsigned(Code.size() - Labels[HeadRead]),
                          unsigned(Code.size() - Labels[EmptyRun]),
-                         int((Choice || Fits) && Code.size() <= Budget + Resume),
-                         Recover, int(Budget + 448) - int(Code.size()));
-          if ((Choice || Fits) && Code.size() <= Budget + Resume) {
+                         unsigned(Code.size() <= Budget + Resume));
+          if (Code.size() <= Budget + Resume) {
             Budget += Resume;
             Jumps[RetirementEdge].second = FoldExit ? HeadRead : ShortScan;
             break;
