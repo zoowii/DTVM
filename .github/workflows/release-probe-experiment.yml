@@ -1,0 +1,24 @@
+name: Release probe validation
+on:
+  push:
+    branches: [experiment/release-probes-25dfc06]
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'zoowii/DTVM'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    container: dtvmdev1/dtvm-dev-x64:main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Build and test Release
+        shell: bash
+        run: |
+          export LLVM_DIR=/opt/llvm15/lib/cmake/llvm
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DZEN_ENABLE_ASAN=OFF -DZEN_ENABLE_MULTIPASS_JIT=ON -DZEN_ENABLE_CPU_EXCEPTION=ON -DZEN_ENABLE_SPEC_TEST=ON -DZEN_ENABLE_SINGLEPASS_JIT=OFF
+          cmake --build build -j 4
+          ctest --test-dir build -V -R 'lazyJitGreedyOndemandTests|mirPeepholeTests'
