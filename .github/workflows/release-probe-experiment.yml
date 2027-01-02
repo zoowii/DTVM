@@ -22,45 +22,30 @@ jobs:
           path: upstream
           submodules: true
           persist-credentials: false
-      - name: Obtain tools and pinned inputs
-        shell: bash
-        working-directory: validation
-        run: |
-          export PATH=/opt/llvm15/bin:$PATH
-          lscpu | head -25
-          df -h .
-          bash tools.sh
-          which clang || exit 1
-          bash buildcm.sh || echo CORE_BUILD_FAILED
-          clang -O3 -march=native -DRING=1 oracle.c -o no
-          clang -O3 -march=native -DRING=1 -DN=128 small.c -o no128
-          python3 download.py
-          python3 extract.py
-      - name: Compile guarded Release binaries
+      - name: Build guarded and soft dMIR comparison harness
         shell: bash
         run: |
           export LLVM_DIR=/opt/llvm15/lib/cmake/llvm
           for p in upstream .; do
             b=$p/build
+            cp validation/poolmir.cc "$p/src/tests/probeMirStudy.cc"
+            cat >> "$p/src/tests/CMakeLists.txt" <<'EOF'
+
+          add_executable(probeMirStudy probeMirStudy.cc)
+          target_include_directories(probeMirStudy PRIVATE ${googletest_SOURCE_DIR}/googletest/include)
+          target_link_libraries(probeMirStudy PRIVATE dtvmcore gtest_main Threads::Threads)
+          target_link_options(probeMirStudy PRIVATE -no-pie)
+          EOF
             cmake -S "$p" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DZEN_ENABLE_ASAN=OFF -DZEN_ENABLE_MULTIPASS_JIT=ON -DZEN_ENABLE_CPU_EXCEPTION=ON -DZEN_ENABLE_SPEC_TEST=ON -DZEN_ENABLE_SINGLEPASS_JIT=OFF
-            cmake --build "$b" -j 6 --target dtvm
+            cmake --build "$b" -j 5 --target probeMirStudy
           done
-          cp upstream/build/dtvm validation/main
-          cp build/dtvm validation/candidate
-          sha256sum validation/{main,candidate}
-      - name: Paired independent process probes and compilation
+      - name: Compare 120 modules with two bounds modes
+        working-directory: validation
+        run: python3 -u checkmir.py
+      - name: Repeat serial and OSR suites
         shell: bash
-        working-directory: validation
         run: |
-          export PATH=$PWD:/opt/llvm15/bin:$PATH
-          which wat2wasm
-          python3 -u measure.py
-          python3 -u images.py main candidate
-      - name: WAPM and PolyBench
-        if: always()
-        working-directory: validation
-        run: python3 -u apps.py
-      - name: CoreMark
-        if: always()
-        working-directory: validation
-        run: python3 -u core.py
+          cmake --build build -j 5 --target lazyJitGreedyOndemandTests
+          cd build
+          ./lazyJitGreedyOndemandTests --gtest_filter='*SerialWalk*' --gtest_repeat=20
+          ./lazyJitGreedyOndemandTests --gtest_filter='ValidationFunctionSummary.*:*OSR*:*NonemptyLoop*' --gtest_repeat=16
