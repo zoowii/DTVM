@@ -728,13 +728,13 @@ allocation. These rules are disabled for dWasm.
   A second-slot hit selects direct comparisons, saving a sentinel
   test if repeated. Deeper hits keep the empty-first path to avoid
   paying for another handoff. Use the same near conditional branch
-  width for each decision. Price the empty-first path at up to two
-  near conditional branches per request in a
-  build-discounted trial (currently 16 requests, 192 bytes). Cap the
-  specialized body from its first outer read at that allowance plus
-  the ordinary 224 bytes. Both layouts require leading alignment and
-  one latch with an exit. Count those fixed bytes only against the
-  enclosing budget. Retry the regular layout on overflow.
+  width for each decision. A sentinel in the second slot of a mixed
+  group selects the empty-first latch when the existing short branch
+  can reach it. Otherwise keep the mixed latch. This rule applies to
+  both groups. Keep the shared restart allowance of 448 bytes
+  for the folded form and 224 bytes for the ordinary form. Do not
+  charge the same branch twice through a second local limit. Retry
+  the regular layout on overflow.
   Budget one cache line for the feedback entry block and up to 160
   additional bytes for rings (40 at exit) or 24 for arrays before
   alignment. A cold array scan may compare two four-word groups

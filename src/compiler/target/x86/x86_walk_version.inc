@@ -1473,6 +1473,7 @@ struct WalkVersion {
             Op(0x76, Tmp, Tmp);
             Labels[ProbeAgain] = Code.size();
           }
+          unsigned SecondEmptyEnd = 0;
           for (unsigned I = 0;
                I < (Paired ? Plan.Capacity : Plan.resumeDepth()); ++I) {
             if (FoldExit && I == 0) {
@@ -1492,7 +1493,12 @@ struct WalkVersion {
                   return false;
               }
             }
+            const auto ExitStart = Code.size();
             CommitIfDone();
+            // The folded head cannot distinguish a hit from a sentinel.
+            // The next slot can. Remember only its short sentinel edge.
+            if (FoldExit && Sentinel && I == 1 && Code.size() == ExitStart + 2)
+              SecondEmptyEnd = Code.size();
             if (!Copy(Step))
               return false;
             CommitIfDone();
@@ -1507,6 +1513,11 @@ struct WalkVersion {
           jump(ColdRead);
           if (FoldExit) {
             Labels[EmptyRun] = Code.size();
+            // A second-slot miss ends a mixed run, including one entered
+            // by overflowing the first group. Retarget the existing short
+            // JE only if the new latch fits. Otherwise keep Retry.
+            if (SecondEmptyEnd && Code.size() - SecondEmptyEnd <= 127)
+              Code[SecondEmptyEnd - 1] = char(Code.size() - SecondEmptyEnd);
             if (!Copy(Latch))
               return false;
             jump(End, X86::COND_E);
@@ -1543,15 +1554,8 @@ struct WalkVersion {
             jump(ProbeAgain);
           }
           const unsigned Resume =
-              WalkProofPolicy::ProbeResumeBytes +
-              (FoldExit ? WalkProofPolicy::ProbeBranchBytes : 0);
-          // Both layouts pay for alignment and a latch with an exit.
-          // Charge the body from the first outer read. The enclosing
-          // budget still covers all bytes, including this fixed cost.
-          const bool Fits = !FoldExit || WalkProofPolicy::fitsProbeRestart(
-                                             Code.size() - Labels[HeadRead],
-                                             Code.size() - Labels[EmptyRun]);
-          if (Fits && Code.size() <= Budget + Resume) {
+              WalkProofPolicy::ProbeResumeBytes * (FoldExit ? 2 : 1);
+          if (Code.size() <= Budget + Resume) {
             Budget += Resume;
             Jumps[RetirementEdge].second = FoldExit ? HeadRead : ShortScan;
             break;

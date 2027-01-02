@@ -1,4 +1,4 @@
-# Share shallow probe comparisons within a local code budget
+# Select shallow probe exits without growing the restart
 
 - **Status**: Implemented
 - **Date**: 2027-01-02
@@ -6,14 +6,17 @@
 
 ## Overview
 
-Route key matches by observed depth. Bound the empty-first
-path and the restart body by the discounted trial allowance.
+Route key matches by depth. Return to sentinel-first scanning after a
+second-slot sentinel when the existing short jump reaches that latch.
+Keep the original restart budget and branch widths.
 
 ## Motivation
 
 A second-word match can save a sentinel test on the next direct scan.
 Deeper matches would have to switch back. Keep the four-word miss path
-in its original order, including its fixed-width key branches.
+in its original order, including its fixed-width key branches. An overflow
+into the second group can enter the mixed scan without a head hit. A
+later sentinel provides an opportunity to leave that scan.
 
 ## Impact
 
@@ -24,4 +27,5 @@ access order, independent sampling, feedback lifetime and dWasm behavior.
 
 - [x] Compare branch alternatives on sparse and mixed scans.
 - [x] Test guards, scalar handoff and code limits.
-- [x] Verify dMIR, execution controls and unrelated workloads.
+- [x] Check outputs against the scalar reference in guarded replay tests.
+- [ ] Repeat the full release benchmark and dMIR comparison.
