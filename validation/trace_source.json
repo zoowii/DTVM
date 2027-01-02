@@ -1,0 +1,30 @@
+{
+  "cloud": {
+    "filename": "cloudPhysicsIO.csv",
+    "url": "https://raw.githubusercontent.com/1a1a11a/libCacheSim/7f5efb5930ddb339cb72cc51ec31687b5ad172b2/data/cloudPhysicsIO.csv",
+    "source_sha256": "987ff2213050e47d24e8ba6e010d4b3127e51aafef6a76a8a6d43d13b9156fa1",
+    "output_sha256": "794c6d5f2e99a2a698cf5cbdcdff804c38294c7234f952101bc3f7137ad85093",
+    "n": 113872,
+    "first_time": 5633898,
+    "last_time": 5641098,
+    "ties": 107118,
+    "out_of_order_timestamps": 0,
+    "distinct_keys": 48974,
+    "adjacent_repeats": 2685,
+    "key": "lbn"
+  },
+  "twitter": {
+    "filename": "twitter_cluster52.csv",
+    "url": "https://raw.githubusercontent.com/1a1a11a/libCacheSim/7f5efb5930ddb339cb72cc51ec31687b5ad172b2/data/twitter_cluster52.csv",
+    "source_sha256": "cf4d37d041569bb30c3bc32b7b54dd40b40438c53ee72e4919acf810063d189a",
+    "output_sha256": "f580fa64ffb2d27aa31371dfa012325b018df2b962454e2cebcd38d4b78f5b30",
+    "n": 1000000,
+    "first_time": 0,
+    "last_time": 509,
+    "ties": 999490,
+    "out_of_order_timestamps": 0,
+    "distinct_keys": 143542,
+    "adjacent_repeats": 63407,
+    "key": "object"
+  }
+}

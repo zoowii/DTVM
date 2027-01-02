@@ -8,17 +8,59 @@ jobs:
   validate:
     if: github.repository == 'zoowii/DTVM'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 80
     container: dtvmdev1/dtvm-dev-x64:main
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
           persist-credentials: false
-      - name: Build and test Release
+      - uses: actions/checkout@v4
+        with:
+          repository: DTVMStack/DTVM
+          ref: a9945325ab935372a0239dc3e9fed20db43dcbb1
+          path: upstream
+          submodules: true
+          persist-credentials: false
+      - name: Obtain tools and pinned inputs
+        shell: bash
+        working-directory: validation
+        run: |
+          export PATH=/opt/llvm15/bin:$PATH
+          lscpu | head -25
+          df -h .
+          bash tools.sh
+          which clang || exit 1
+          bash buildcm.sh || echo CORE_BUILD_FAILED
+          clang -O3 -march=native -DRING=1 oracle.c -o no
+          clang -O3 -march=native -DRING=1 -DN=128 small.c -o no128
+          python3 download.py
+          python3 extract.py
+      - name: Compile guarded Release binaries
         shell: bash
         run: |
           export LLVM_DIR=/opt/llvm15/lib/cmake/llvm
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DZEN_ENABLE_ASAN=OFF -DZEN_ENABLE_MULTIPASS_JIT=ON -DZEN_ENABLE_CPU_EXCEPTION=ON -DZEN_ENABLE_SPEC_TEST=ON -DZEN_ENABLE_SINGLEPASS_JIT=OFF
-          cmake --build build -j 4
-          ctest --test-dir build -V -R 'lazyJitGreedyOndemandTests|mirPeepholeTests'
+          for p in upstream .; do
+            b=$p/build
+            cmake -S "$p" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DZEN_ENABLE_ASAN=OFF -DZEN_ENABLE_MULTIPASS_JIT=ON -DZEN_ENABLE_CPU_EXCEPTION=ON -DZEN_ENABLE_SPEC_TEST=ON -DZEN_ENABLE_SINGLEPASS_JIT=OFF
+            cmake --build "$b" -j 6 --target dtvm
+          done
+          cp upstream/build/dtvm validation/main
+          cp build/dtvm validation/candidate
+          sha256sum validation/{main,candidate}
+      - name: Paired independent process probes and compilation
+        shell: bash
+        working-directory: validation
+        run: |
+          export PATH=$PWD:/opt/llvm15/bin:$PATH
+          which wat2wasm
+          python3 -u measure.py
+          python3 -u images.py main candidate
+      - name: WAPM and PolyBench
+        if: always()
+        working-directory: validation
+        run: python3 -u apps.py
+      - name: CoreMark
+        if: always()
+        working-directory: validation
+        run: python3 -u core.py
