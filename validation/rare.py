@@ -65,7 +65,7 @@ end local.get $h))'''
 def trial(a,kind,f,r,buf,ref):
     args=cmd(a,f,r)
     if a=='native':args=['./na' if kind=='array' else './no',str(r)]
-    if a.startswith(("na6","na2","no6","no2")):args=["./"+a,str(r)];a="native"
+    if a.startswith(("na6","na2","no6","no2","no128")):args=["./"+a,str(r)];a="native"
     if a=='wmcl':args=['--cranelift' if x=='--llvm' else x for x in cmd('llvm',f,r)]
     if a=='wt51':args=['./wasmtime','run','-C','cache=n','-C','compiler=cranelift','--invoke','run',f,str(r)]
     t=cpu()

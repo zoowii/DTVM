@@ -15,7 +15,7 @@ def measure(tag,panel,n):
    Path(p).write_bytes(Path(name).read_bytes());Path(p).chmod(0o755)
   for i in range(-1,24):
    row={}
-   for k in [0,1][::(-1)**i]:
+   for k in [0,1][::1-2*(i%2)]:
     row[k]=trial(paths[k],'open',file,n,buf,ref)
    if i>=0:rows.append([row[0],row[1]])
  print("PAIR",tag,json.dumps(rows),flush=True)
@@ -31,7 +31,7 @@ def measure(tag,panel,n):
   fg=[]
   for i in range(30):
    row={}
-   for a in ['main','candidate'][::(-1)**i]:
+   for a in ['main','candidate'][::1-2*(i%2)]:
     c=cmd(a,file,1);c.insert(1,'--enable-statistics')
     p=sp.run(c,capture_output=True,timeout=20)
     q=re.search(rb'JIT Lazy Compilation\(Fg\):\s+(\d+) times,.*?total ([0-9.]+)ms',p.stderr+p.stdout)
